@@ -1,0 +1,63 @@
+# Practice guide
+
+Open Melee Training Lab and pick a situation by character matchup and stage. The library remembers your last selection. For first-time setup, see the [README](README.md).
+
+## Mark a situation in a match
+
+Press **D-pad ↓** once while playing a match in Slippi. When the trainer scans that replay, the press becomes a bookmark. To change the shortcut, open **Library → Bookmark buttons…**, pick one to three presses, and choose **Save and scan**. Press them in order within one second. Repeated buttons need separate taps. The final press marks the frame. For example, choose **D-pad Down** three times for a triple tap. This setting applies to matches in all your replay folders. In the trainer itself, **D-pad ↓** retries the open situation.
+
+## Play a situation
+
+Select a situation to open its game, timeline, fighters and notes together. A new situation opens paused at its clip start. By default that is six seconds before your bookmark, with the preceding 30 seconds prepared for scrubbing. Returning to a saved attempt restores its position and recorded inputs.
+
+The first participating fighter is selected by default. Press **Play**, **Space** with the player focused, or **Start** on the GameCube controller. Leave the controller neutral to watch both fighters follow the recording. Your first gameplay input takes control of the selected fighter on that frame. Select the other fighter beside the game to play their side at the current position. A GameCube controller in any socket on the Wii U adapter can control either fighter.
+
+Pause or step to a frame and click **Set start here** below the timeline to make it the retry point. **Set end here** sets the last frame. Both controls keep the current playhead in place. You can also scrub and drag either edge of the highlighted clip. **Full game** expands the timeline beyond the clip. Select a handle or the playhead and use the keyboard arrows for one frame, or Shift+arrow for one second. Trims save per situation. An untouched recording loops back to the clip start when it reaches the end. Once you take control, your attempt can continue past that end.
+
+To take over in the middle of a move, pause, select **Play Marth** (or your fighter), then open **Replay inputs** below the game and uncheck that fighter. Resume or advance one frame. From the next frame, your fighter uses your controller, including neutral, while the other fighter keeps following their recording. You can turn either recording off independently. An unchecked fighter you aren’t controlling receives neutral inputs. Check a fighter again to resume their recorded inputs. **Save as new variation…** keeps a separate recording of the inputs you played.
+
+The timeline uses the bookmarked frame as zero. Adjust playback speed with the rate menu beside Play. **Retry** and **D-pad ↓** return to the retry point and keep each fighter’s **Replay inputs** setting. With **Play Marth** selected and Marth’s recording unchecked, you control him from the first frame after that point. The timeline, fighter selection, transport and recording tools all operate on the same game.
+
+The right sidebar holds **Situations**, **Practice tools**, and the **Frame inputs** editor. Switch panels while the game stays in place. Drag the divider to adjust the sidebar width. In **Situations**, type notes below the library. Notes save automatically. A bookmark uses the first line of its notes as its name until you give it a name of its own.
+
+Select a library row and press **F2** to rename it. Right-click a row or use **Organize** to create a folder or move the situation and its variations together. To rename or delete a folder, select it in the folder filter and open **Organize**. Deleting a folder returns its situations to **Unfiled**.
+
+Choose **Has variations** to see one row for each situation with a saved variation. **Saved variations** lists each variation separately. Combine either filter with a folder or a search. **Ctrl+F** focuses search and **Escape** clears the library filters.
+
+Manage the locations searched for SLP files under **Library → Replay folders…**. If a folder moves, click **Locate missing replay folder…** in the library sidebar, select the missing entry, choose **Locate…**, and pick its new folder. **Save and scan** remembers the location on this PC and reconnects matching replays to their existing situations and variations.
+
+## Inspect and edit frames
+
+- Press **Start** to freeze or resume. A **Frame frozen** indicator stays over the game while frozen. Tap **D-pad →** to advance one frame or **←** to go back one. Holding either direction repeats and accelerates up to normal playback speed. Releasing it leaves the game on that frame. **D-pad ↑** is Melee’s taunt. **↓** retries the clip. While paused, the fighter cards sit along the bottom edge of the match. Each shows the fighter’s action, animation frame and any remaining hitlag or hitstun.
+- Each fighter’s GameCube controller shows the inputs used for the displayed frame. A button lights up mint on the frame it’s pressed and stays gold while held. The sticks show direction and the shoulder meters show trigger pressure. **Inputs** toggles both controllers.
+- Click either controller to pause and open **Frame inputs** for that fighter. Checked buttons are held. Click any button to toggle it, drag either stick or trigger meter, or type exact values. Every change updates the frozen frame directly. **Clear frame** neutralizes every input for this fighter. Use **Save changes** on a saved variation or **Save as new variation…** to keep a separate take.
+- You can also edit with the Wii U adapter. If the recording holds B, press and release B while frozen to release it on that frame. Moving a stick or squeezing a trigger edits that control. Untouched controls keep their recorded values. **Shift+B** releases B from the keyboard, and the same shortcut works with A, X, Y, Z, L and R.
+- To enter a recorded **←**, **→**, **↓**, or **Start** using the controller, hold **D-pad ↓** for 0.6 seconds while frozen. Tap the buttons you want to toggle. Hold **↓** again to return to frame stepping. **D-pad ↑** works as a gameplay input in either mode.
+- To redo a section, rewind to the first frame you want to replace and choose **Edits → Discard edits from this frame**. To undo the whole current take and land where it began, choose **Edits → Return to first edit and discard**. Step forward to follow Original or the saved variation you opened. Your next controller input starts a new take.
+- In **Practice tools → Situation**, use **Set checkpoint** and **Restore checkpoint** for a temporary in-game state. Practice tools also includes timing, six recording slots, opponent behavior, hitboxes and fidelity measurements. Use **New situation** for a custom matchup and stage.
+
+## Manage variations
+
+Original keeps the inputs from the match. Its clip bounds save as soon as you trim them. When you play or edit inputs on Original, use **Save as new variation…** to name and keep that take. You can also use it on an untouched recording to start a separate variation.
+
+On a saved variation, **Save changes** keeps your edits under the same name. **Save as new variation…** keeps a separate take. **Retry** discards unsaved input edits and returns to the clip start using the last saved recording. Saved recordings can include play past the original clip end. Choose the other fighter and save as a new variation to keep a separate response. When you return to its parent, playback uses the parent’s own inputs at the remembered playhead. If you switch situations halfway through an unsaved attempt, it resumes when you return. Variations share one running game. When you switch, the trainer restores the saved playhead or runs forward from the latest frame where both recordings still agree. It also saves each variation’s game state on disk for the next time you open it.
+
+Use **Variation** above the game to select the original, an alternative or a response. Indentation shows which recording a response came from. You can also search by name or use the **Saved variations** library filter.
+
+Select a saved variation and click **Rename…** beside the picker. Type its name and press Enter or click **Save**. Escape or **Cancel** keeps the previous name. Renaming preserves the current playhead and the variation’s responses. **Delete variation…** removes the selected recording after confirmation and moves its saved responses up one level.
+
+## Pair fighter recordings
+
+Click **Pair recordings…** above the game, or press Ctrl+Shift+R. Each row is a variation. The two fighter columns show which recording each one uses. Within a column, matching **Original** or **Take** labels mean that the same fighter inputs occur on the same frames. A checkmark identifies the source you chose. An equals sign marks other rows that use the exact same recording for that fighter. Click a variation’s name to play that pairing.
+
+To try a new combination, click one recording in each fighter’s column, check the two source names, enter a variation name, then choose **Save and open**. For the Battlefield Marth–Falco situation, choose Marth from **Solution** and Falco from **What I covered**. To compare, open **Solution** again. Marth’s column shows the same take in both rows, while Falco’s column shows two different recordings. The game simulates each pairing from the situation’s starting state.
+
+The picker uses saved recordings. Save your input edits first to make them available in the picker. A saved pair has its own copy of both fighters’ inputs and stays playable if a source variation is renamed or deleted.
+
+## Check fidelity
+
+**Fidelity** compares native post-frame results against the corresponding Slippi post-frame samples on both ports. It checks character, action state, position, facing, damage, stocks, animation frame, ground/air state, remaining jumps, shield and hitlag. Discrete fields must agree exactly. Continuous fields have an absolute tolerance of 0.001. The comparison before takeover excludes the frames you played yourself.
+
+The default reconstruction uses the recorded controls, setup, RNG and stage events. Source assistance also applies recorded position, facing and damage before a simulation step when available. The lab shows the number of corrected fighter-frames, remaining measured differences and the result immediately before takeover. Turn off the correction setting to measure input-only reconstruction. Older replay versions can lack some measurements. A matching sample covers the measured fields only.
+
+D-pad marks from original replay files remain intact. The local library database, saved situations, recording slots, prepared matches and recent native session diagnostics are under **%LOCALAPPDATA%\MeleeTrainingLab**. Saved playheads and attempt histories are stored under its **workspace** subfolder.

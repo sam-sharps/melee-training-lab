@@ -1,0 +1,27 @@
+[Setup]
+AppId={{31A3B843-7EC4-482F-A4CA-8248A765CEDA}
+AppName=Melee Training Lab
+AppVersion=0.1.0
+DefaultDirName={localappdata}\Programs\MeleeTrainingLab
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
+DisableProgramGroupPage=yes
+DisableDirPage=yes
+UninstallDisplayIcon={app}\Melee Training Lab.exe
+OutputDir={#Output}
+OutputBaseFilename=MeleeTrainingLab-Setup
+Compression=lzma2/fast
+SolidCompression=yes
+WizardStyle=modern
+
+[Files]
+Source: "{#Payload}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+
+[Icons]
+Name: "{userprograms}\Melee Training Lab"; Filename: "{app}\Melee Training Lab.exe"
+Name: "{userdesktop}\Melee Training Lab"; Filename: "{app}\Melee Training Lab.exe"
+
+[Run]
+Filename: "{app}\Melee Training Lab.exe"; Description: "Open Melee Training Lab"; Flags: postinstall nowait skipifsilent

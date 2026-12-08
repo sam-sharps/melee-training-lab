@@ -1,0 +1,269 @@
+import unittest
+from time import monotonic
+from unittest.mock import Mock
+
+try:
+    import _tkinter
+    import tkinter as tk
+    from tkinter import ttk
+    from trainer_ui import PracticePane, TrainerApp
+except ModuleNotFoundError as exc:
+    if exc.name not in ("tkinter", "_tkinter"):
+        raise
+    tk = None
+
+
+@unittest.skipUnless(tk, "Python/Tk unavailable")
+class PracticeControlsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            cls.root = tk.Tk()
+        except tk.TclError as exc:
+            raise unittest.SkipTest(str(exc)) from exc
+        cls.root.withdraw()
+        cls.root.attributes("-alpha", 0)
+        cls.root.geometry("772x520+15000+15000")
+        cls.root.deiconify()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.root.destroy()
+
+    def setUp(self):
+        self.app = Mock(root=self.root, font=("Segoe UI", 10), pending=0,
+                        transition=None, pending_selection=None)
+        TrainerApp.style(self.app)
+        stage = ttk.Frame(self.root)
+        stage.place(x=0, y=0, relheight=1, width=462)
+        self.addCleanup(stage.destroy)
+        self.app.sidebar = ttk.Frame(self.root)
+        self.app.sidebar.place(x=462, y=0, relheight=1, width=310)
+        self.addCleanup(self.app.sidebar.destroy)
+        TrainerApp.build_sidebar(self.app)
+        self.app.show_panel.side_effect = lambda name: TrainerApp.show_panel(self.app, name)
+        screen = tk.Canvas(stage, width=1, height=1)
+        screen.pack(fill="both", expand=True)
+        self.pane = self.app.practice = PracticePane(stage, self.app, screen, self.app.panel_pages["tools"])
+        self.pane.pack(fill="x")
+        self.app.show_panel("library")
+        self.row = dict(id="recorded", path="original.slp", marker=900, first_frame=-123,
+                        last_frame=3000, kind="bookmark", notes="Watch the jump.")
+        self.engine = dict(running=True, ready=True, seeking=False, presentation_ready=True,
+                           frame=550, participants=[dict(port=0, character="Captain Falcon"),
+                                                   dict(port=3, character="Ice Climbers")])
+        self.state = dict(settings=dict(port=0, lead_seconds=6, takeover_offset=-3, end_offset=3,
+                                        lookback_seconds=30, loop=False), catalog={}, slots=[])
+        self.show()
+
+    def pump(self):
+        self.root.update_idletasks()
+        # Alternate geometry and native window events. Older Aqua Tk produces
+        # continuous paint events for our transparent test window.
+        for _ in range(40):
+            idle = self.root.tk.dooneevent(_tkinter.IDLE_EVENTS | _tkinter.DONT_WAIT)
+            window = self.root.tk.dooneevent(_tkinter.WINDOW_EVENTS | _tkinter.DONT_WAIT)
+            if not (idle or window):
+                break
+
+    def test_paused_stats_do_not_take_height_from_the_match(self):
+        self.show(paused=False)
+        playing_height = self.pane.screen.winfo_height()
+        self.show(paused=True, frame_mode=True, fighters=[dict(port=0), dict(port=3)])
+        self.assertEqual(self.pane.screen.winfo_height(), playing_height)
+        self.assertFalse(self.pane.feedback.winfo_ismapped())
+
+    def test_start_icon_always_identifies_the_physical_start_action(self):
+        p = self.pane
+        for paused, frozen, target in ((False, False, p.frame_button), (True, True, p.frame_button),
+                                       (True, False, p.pause_button)):
+            self.show(paused=paused, frame_mode=frozen)
+            self.assertEqual(target.tk.splitlist(target.cget("image")), (str(p.shortcut_icons["start"]),))
+            other = p.frame_button if target is p.pause_button else p.pause_button
+            self.assertFalse(other.tk.splitlist(other.cget("image")))
+            self.assertNotIn("↑", str(p.frame_button.cget("text")))
+
+    def test_refresh_during_a_frame_mode_click_keeps_the_pointer_press(self):
+        button = self.pane.frame_button
+        self.show(paused=True, frame_mode=False)
+        button.state(["pressed"])
+        self.show(paused=True, frame_mode=False)
+        self.assertTrue(button.instate(["pressed", "!selected"]))
+        button.state(["!pressed"])
+        self.show(paused=True, frame_mode=True)
+        self.assertTrue(button.instate(["!pressed", "selected"]))
+
+    def test_fighter_selector_arms_the_displayed_game_only(self):
+        p = self.pane
+        self.app.state = self.state.copy()
+        self.row.update(port=3, player="Ice Climbers", opponent_port=0, opponent="Captain Falcon")
+        self.app.transition = ("enter", self.row["id"])
+        p.prepare_selection(self.row, self.state["settings"], self.row["first_frame"], 550)
+        self.assertEqual([0, 3], list(p.fighters))
+        self.assertTrue(p.fighters[3].instate(["disabled"]))
+        p.choose_control(3)
+        self.app.send.assert_not_called()
+        self.app.transition = None
+        self.show(armed_port=0, paused=True)
+        p.fighters[3].invoke()
+        self.app.send.assert_called_once_with("control", port=3)
+
+    def test_replay_inputs_menu_targets_each_port_at_the_current_situation(self):
+        p = self.pane
+        self.show(pid=71, armed_port=3, paused=True, replay_muted=0)
+        self.assertTrue(p.replay_button.instate(["!disabled"]))
+        self.assertEqual([p.replay_menu.entrycget(i, "label") for i in (0, 1)],
+                         ["Captain Falcon · P1", "Ice Climbers · P4"])
+        self.assertTrue(all(v.get() for v in p.replay_inputs.values()))
+        p.replay_menu.invoke(1)
+        self.app.send.assert_called_once_with("replay_input", id="recorded", pid=71, port=3, enabled=False)
+        self.show(pid=71, armed_port=3, paused=True, replay_muted=8)
+        self.assertEqual(p.replay_button.cget("text"), "Replay inputs · Ice Climbers off")
+        self.assertTrue(p.replay_inputs[0].get())
+        self.assertFalse(p.replay_inputs[3].get())
+        self.visible_across(p.replay_button)
+        p.replay_menu.invoke(1)
+        self.app.send.assert_called_with("replay_input", id="recorded", pid=71, port=3, enabled=True)
+        self.show(pid=71, replay_muted=9)
+        self.assertIn("Both off", p.replay_button.cget("text"))
+        self.assertTrue(p.fighters[0].instate(["!disabled"]))
+        self.show(pid=71, seeking=True, replay_muted=0)
+        self.assertTrue(p.replay_button.instate(["disabled"]))
+        self.show(pid=71, recording=True, replay_muted=0)
+        self.assertTrue(p.replay_button.instate(["disabled"]))
+        self.row = dict(id="drill", kind="drill", marker=0)
+        self.show(pid=71, replay_muted=0)
+        self.assertFalse(p.replay_button.winfo_ismapped())
+
+    def show(self, **engine):
+        self.pane.display(dict(self.state, engine=dict(self.engine, situation=self.row, **engine)))
+        self.pump()
+
+    def visible_across(self, widget, parent=None):
+        parent = parent or self.pane
+        self.assertTrue(widget.winfo_ismapped(), str(widget))
+        x = widget.winfo_rootx() - parent.winfo_rootx()
+        self.assertGreaterEqual(x, 0, str(widget))
+        self.assertLessEqual(x + widget.winfo_width(), parent.winfo_width(), str(widget))
+
+    def test_narrow_window_wraps_frame_controls_before_clip_controls_overlap(self):
+        pane = self.pane
+        self.pump()
+        self.assertGreaterEqual(pane.step_button.winfo_rooty(),
+                                pane.set_start_button.winfo_rooty() + pane.set_start_button.winfo_height())
+        for widget in (pane.pause_button, pane.speed_button, pane.set_start_button, pane.set_end_button, pane.back_button,
+                       pane.step_button, pane.frame_button, pane.retry_button):
+            self.visible_across(widget)
+
+    def test_only_named_variations_offer_an_in_place_save(self):
+        pane = self.pane
+        self.app.form = None
+        self.show(modified_attempt=True, situation_id=self.row["id"], pid=12)
+        self.assertFalse(pane.save_changes_button.winfo_ismapped())
+        self.visible_across(pane.fork_button)
+        self.row = dict(self.row, id="jump", asset="jump-tape", kind="version")
+        self.show(modified_attempt=False, situation_id="jump", pid=12)
+        self.visible_across(pane.save_changes_button)
+        self.visible_across(pane.fork_button)
+        self.assertTrue(pane.save_changes_button.instate(["disabled"]))
+        self.show(modified_attempt=True, situation_id="jump", pid=12)
+        pane.save_changes_button.invoke()
+        pane.save_changes()
+        self.app.send.assert_called_once_with("save_changes", target="game", id="jump", asset="jump-tape", pid=12)
+
+    def test_start_here_uses_the_displayed_frame_without_a_seek(self):
+        pane = self.pane
+        self.show(paused=True, frame_mode=True)
+        pane.clip_timeline.set_position(551)
+        end = pane.clip_timeline.end
+        pane.set_start_button.invoke()
+        self.app.send.assert_called_once_with("clip_range", id="recorded", target="game", start=551, end=end)
+        self.assertEqual((pane.clip_timeline.frame, pane.clip_timeline.start), (551, 551))
+        self.app.send.reset_mock()
+        pane.set_start_button.invoke()
+        self.app.send.assert_not_called()
+        self.show(frame=self.row["last_frame"] + 1, paused=True)
+        self.assertTrue(pane.set_start_button.instate(["disabled"]))
+
+    def test_watch_arm_and_takeover_show_actual_state_and_guard_duplicate_commands(self):
+        p = self.pane
+        self.assertEqual(-1, p.control_choice.get())
+        p.choose_control(None)
+        self.app.send.assert_not_called()
+        p.fighters[3].invoke()
+        self.app.send.assert_called_once_with("control", port=3)
+        self.show(armed_port=3, paused=True)
+        self.assertTrue(p.fighters[3].instate(["selected"]))
+        self.assertIn("Resume", p.feedback.cget("text"))
+        p.fighters[3].invoke()
+        self.assertEqual(self.app.send.call_count, 1)
+        self.show(takeover=3)
+        self.assertIn("Playing", p.fighters[3].cget("text"))
+        self.assertFalse(p.feedback.winfo_ismapped())
+        for button in (*p.fighters.values(), p.fork_button):
+            self.visible_across(button)
+        self.visible_across(p.tools_toggle, self.app.sidebar)
+        self.show(seeking=True)
+        self.assertTrue(all(b.instate(["disabled"]) for b in (*p.fighters.values(),
+                                                              p.retry_button, p.step_button)))
+        self.show(recording=True, slot=2)
+        self.assertIn("slot 2", p.feedback.cget("text"))
+        self.assertEqual(-2, p.control_choice.get())
+        p.toggle_tools()
+        self.assertTrue(p.slot_box.instate(["disabled"]))
+        p.choose_control(None)
+        self.app.send.assert_called_with("control", port=None)
+
+    def test_drill_feedback_and_recorded_tools_follow_the_selected_situation(self):
+        p = self.pane
+        for _ in range(20):
+            self.pump()
+            if p.screen.winfo_height() > 1:
+                break
+        self.assertGreater(p.screen.winfo_height(), 1)
+        game_size = (p.screen.winfo_width(), p.screen.winfo_height())
+        p.toggle_tools()
+        self.pump()
+        self.app.show_panel.assert_called_with("tools")
+        self.assertEqual((p.screen.winfo_width(), p.screen.winfo_height()), game_size)
+        self.assertTrue(p.timing_widgets["lookback_seconds"][1].winfo_ismapped())
+        self.assertFalse(p.timing_widgets["end_offset"][1].winfo_ismapped())
+        self.row = dict(self.row, id="drill", kind="drill", path=None)
+        self.show(drill_feedback="3 consecutive dash reversals")
+        self.assertTrue(p.feedback.winfo_ismapped())
+        self.assertIn("3 consecutive", p.feedback.cget("text"))
+        self.assertEqual(p.takeover_label.cget("text"), "Practice as")
+        self.assertFalse(p.timing_widgets["lookback_seconds"][1].winfo_ismapped())
+        self.assertTrue(p.timing_widgets["end_offset"][1].instate(["disabled"]))
+        self.state["settings"]["loop"] = True
+        self.show()
+        self.assertTrue(p.timing_widgets["end_offset"][1].instate(["!disabled"]))
+        for button in (p.reactions_btn, p.timed_btn, p.damage_btn, p.box_toggle):
+            self.visible_across(button, p.tool_pages[p.practice_tab])
+        p.tool_picker.set("Recordings")
+        p.tool_picker.event_generate("<<ComboboxSelected>>")
+        self.pump()
+        self.assertEqual(p.tabs.select(), str(p.record_tab.master.master))
+        for button in (p.rec_btn, p.finish_btn, p.play_slot_btn):
+            self.visible_across(button, p.tool_pages[p.record_tab])
+        # A short inspector scrolls independently from the game.
+        self.app.sidebar.place_configure(height=200, relheight=0)
+        self.pump()
+        canvas = p.tool_pages[p.record_tab]
+        p.weight_btn.event_generate("<MouseWheel>", delta=-120)
+        self.pump()
+        self.assertGreater(canvas.yview()[0], 0)
+        p.tabs.select(p.live_tab.master.master)
+        deadline = monotonic() + 2
+        while p.tool_picker.get() != "Live inputs" and monotonic() < deadline:
+            self.pump()
+        self.assertEqual(p.tool_picker.get(), "Live inputs")
+        self.show(fighters=[dict(port=0), dict(port=3)])
+        self.assertEqual(p.live.heading("left", "text"), "Captain Falcon · P1")
+        self.assertEqual(p.live.heading("right", "text"), "Ice Climbers · P4")
+        p.tabs.select(p.setup_tab.master.master)
+        self.pump()
+        self.assertFalse(p.del_btn.winfo_ismapped())
+        p.edit_notes()
+        self.app.show_panel.assert_called_with("library")
+        self.app.note_editor.focus_set.assert_called_once()

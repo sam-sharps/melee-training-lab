@@ -1,0 +1,9 @@
+GameCube controller illustrations
+
+controller.svg and shortcuts.svg are original vector illustrations made for
+Melee Training Lab. The editable layers contain the controller shell, buttons,
+analog stick caps and shortcut glyphs. GameCube is a Nintendo trademark.
+
+The trainer ships pre-rendered PNG and GIF artwork for its native controls.
+The Windows overlay loads the truecolor controller sheet. Older Tk versions
+load the corresponding transparent GIF.

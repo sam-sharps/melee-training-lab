@@ -1,0 +1,211 @@
+#include "pc/launcher_data.hpp"
+#include <cassert>
+#include <fstream>
+#include <iostream>
+#include <future>
+#include <thread>
+#include <unistd.h>
+
+// Disc-open diagnostics are supplied by the game executable in production.
+extern "C" void pc_log_line(const char*, ...) {}
+
+int main(int argc, char** argv) {
+    using namespace launcher;
+    auto dir = std::filesystem::temp_directory_path() /
+               ("melee-launcher-test-" + std::to_string(getpid()));
+    std::filesystem::create_directories(dir);
+    assert(!inspect_disc("").supported);
+    assert(!inspect_disc((dir / "missing.iso").string()).supported);
+    auto image = dir / "disc with spaces.iso";
+    std::string bytes(0x10000, '\0');
+    bytes.replace(0, 6, "GALE01");
+    bytes[7] = 1;
+    bytes.replace(0x1c, 4, "\xc2\x33\x9f\x3d", 4);
+    auto write_image = [&] {
+        std::ofstream f(image, std::ios::binary);
+        f.write(bytes.data(), bytes.size());
+    };
+    write_image();
+    assert(!inspect_disc(image.string()).supported);
+    bytes[7] = 2;
+    bytes.replace(0, 6, "GZ2E01");
+    write_image();
+    assert(!inspect_disc(image.string()).supported);
+    bytes.replace(0, 6, "GALE01");
+    write_image();
+    assert(inspect_disc(image.string()).supported);
+    std::atomic_bool cancel{true};
+    std::atomic_uint progress{0};
+    assert(verify_disc(image.string(), cancel, progress).state == VerifyState::Canceled);
+    cancel = false;
+    assert(verify_disc(image.string(), cancel, progress).state != VerifyState::Verified);
+    std::filesystem::resize_file(image, 1459978240);
+    auto worker = std::async(
+        std::launch::async, [&] { return verify_disc(image.string(), cancel, progress); });
+    while (
+        progress < 1 && worker.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready)
+    {
+    }
+    cancel = true;
+    assert(worker.get().state == VerifyState::Canceled);
+    cancel = false;
+    assert(verify_disc(image.string(), cancel, progress).state == VerifyState::Mismatch);
+    auto config = dir / "launcher.cfg";
+    auto prefs = load_preferences(config);
+    assert(prefs.disc.empty() && !prefs.vsync && !prefs.fullscreen && prefs.scale == 1.0f &&
+           !prefs.free_camera);
+    assert(prefs.net_delay == 2 && !prefs.check_updates);
+    assert(prefs.direct_host.empty() && prefs.direct_local_port == 41000 &&
+           prefs.direct_remote_port == 41000);
+    assert(prefs.simulated_latency_ms == 0 && prefs.simulated_jitter_ms == 0);
+    for (const char* host : {"127.0.0.1", "192.168.4.20", "localhost", "friend.example", "game-pc"})
+        assert(valid_direct_host(host));
+    for (const char* host : {"", "256.1.1.1", "1.2.3", "9999.1.1.1", "::1", "-host", "host-",
+             "a..b", "host.", "host:41000", "https://host", "host name", "host\nname", "a/b"})
+        assert(!valid_direct_host(host));
+    assert(!valid_direct_host(std::string(64, 'a') + ".example"));
+    int port = 12345;
+    assert(parse_direct_port("1", port) && port == 1);
+    assert(parse_direct_port("65535", port) && port == 65535);
+    for (const char* invalid : {"", "0", "65536", "-1", "+123", "42x", " 42", "42 ", "999999"}) {
+        port = 12345;
+        assert(!parse_direct_port(invalid, port) && port == 12345);
+    }
+    prefs.disc = (dir / "quoted \"disc\".iso").string();
+    prefs.net_name = "ALICE";
+    prefs.net_target = "BOB#ABCD";
+    prefs.net_delay = 3;
+    prefs.net_port = 42123;
+    prefs.direct_host = "friend.example";
+    prefs.direct_local_port = 41001;
+    prefs.direct_remote_port = 41000;
+    prefs.simulated_latency_ms = 75;
+    prefs.simulated_jitter_ms = 25;
+    prefs.fullscreen = true;
+    prefs.vsync = true; // Existing explicit choices survive the new default.
+    prefs.scale = 1.25f;
+    std::string error;
+    assert(save_preferences(config, prefs, error));
+    auto loaded = load_preferences(config);
+    assert(loaded.net_name == "ALICE" && loaded.net_target == "BOB#ABCD");
+    assert(loaded.net_delay == 3 && loaded.net_port == 42123);
+    assert(loaded.direct_host == "friend.example" && loaded.direct_local_port == 41001 &&
+           loaded.direct_remote_port == 41000);
+    assert(loaded.simulated_latency_ms == 75 && loaded.simulated_jitter_ms == 25);
+    assert(loaded.disc == prefs.disc && loaded.vsync && loaded.fullscreen && loaded.scale == 1.25f &&
+           !loaded.free_camera);
+    {
+        std::ofstream f(config);
+        f << "scale nan\nvsync rubbish\n";
+    }
+    loaded = load_preferences(config);
+    assert(loaded.scale == 1.0f && !loaded.vsync);
+    {
+        std::ofstream f(config);
+        f << "direct_host \"bad host\"\ndirect_local_port 65536\ndirect_remote_port 41000x\n"
+             "net_delay -1\nsimulated_latency_ms 251\nsimulated_jitter_ms -1\nvolume 0.4\n";
+    }
+    loaded = load_preferences(config);
+    assert(loaded.direct_host.empty() && loaded.direct_local_port == 41000 &&
+           loaded.direct_remote_port == 41000 && loaded.net_delay == 2);
+    assert(loaded.simulated_latency_ms == 0 && loaded.simulated_jitter_ms == 0);
+    assert(std::abs(loaded.volume - 0.4f) < 0.001f);
+    {
+        std::ofstream f(config);
+        f << "render_scale 10\nmsaa 4\nanisotropy 8\nvolume 0.4\nmute 1\nfps 1\nfilter_mode "
+             "2\nbackend 2\n";
+    }
+    loaded = load_preferences(config);
+    // A file from before the reverb setting existed keeps reverb on.
+    assert(loaded.backend == 2 && loaded.reverb);
+    assert(save_preferences(config, loaded, error));
+    {
+        std::ifstream f(config);
+        std::string saved((std::istreambuf_iterator<char>(f)), {});
+        assert(saved.find("render_scale 10\n") != std::string::npos);
+        assert(saved.find("volume 0.4\n") != std::string::npos);
+        assert(saved.find("msaa 4\n") != std::string::npos);
+        assert(saved.find("filter_mode 2\n") != std::string::npos);
+        assert(saved.find("backend 2\n") != std::string::npos);
+        assert(saved.find("custom_textures 1\n") != std::string::npos);
+        assert(saved.find("unlock_all 0\n") != std::string::npos);
+        assert(saved.find("hud_mode 0\n") != std::string::npos);
+        assert(saved.find("frozen_stadium 0\n") != std::string::npos);
+        assert(saved.find("free_camera 0\n") != std::string::npos);
+        assert(saved.find("music_volume 1\n") != std::string::npos);
+        assert(saved.find("sfx_volume 1\n") != std::string::npos);
+        assert(saved.find("reverb 1\n") != std::string::npos);
+    }
+    {
+        std::ofstream f(config);
+        f << "custom_textures 0\nunlock_all 1\nhud_mode 1\nfrozen_stadium 1\nfree_camera "
+             "1\nmusic_volume "
+             "0.75\nsfx_volume 0.5\nreverb 0\n";
+    }
+    loaded = load_preferences(config);
+    assert(!loaded.custom_textures && loaded.unlock_all && loaded.hud_mode == 1 &&
+           loaded.frozen_stadium && loaded.free_camera && !loaded.reverb);
+    assert(std::abs(loaded.music_volume - 0.75f) < 0.001f);
+    assert(std::abs(loaded.sfx_volume - 0.5f) < 0.001f);
+    assert(save_preferences(config, loaded, error) && !load_preferences(config).reverb);
+    // msaa 8 is the dangerous one: Dawn aborts device creation on it.
+    {
+        std::ofstream f(config);
+        f << "render_scale -1\nmsaa 8\nanisotropy 32\nvolume 2\nmute 9\nfps -1\nfilter_mode "
+             "99\nbackend 99\nreverb 9\n";
+    }
+    loaded = load_preferences(config);
+    assert(loaded.render_scale == 0 && loaded.msaa == 1 && loaded.anisotropy == 16 &&
+           loaded.filter_mode == 0 && loaded.backend == 0);
+    assert(loaded.volume == 1 && !loaded.mute && !loaded.fps && loaded.reverb);
+    for (int mode = 0; mode <= 2; ++mode) {
+        loaded.widescreen = mode;
+        assert(save_preferences(config, loaded, error));
+        assert(load_preferences(config).widescreen == mode);
+    }
+    {
+        std::ofstream f(config);
+        f << "widescreen -1\nwidescreen 99\n";
+    }
+    assert(load_preferences(config).widescreen == 0);
+    loaded.check_updates = false;
+    assert(save_preferences(config, loaded, error));
+    assert(!load_preferences(config).check_updates);
+    loaded.check_updates = true;
+    assert(save_preferences(config, loaded, error));
+    assert(load_preferences(config).check_updates);
+    loaded.free_camera = false;
+    assert(save_preferences(config, loaded, error));
+    assert(!load_preferences(config).free_camera);
+    loaded.free_camera = true;
+    assert(save_preferences(config, loaded, error));
+    assert(load_preferences(config).free_camera);
+    loaded.keys[0] = SDL_SCANCODE_LCTRL;
+    loaded.keys[1] = SDL_SCANCODE_UNKNOWN;
+    loaded.menu_button = SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER;
+    assert(save_preferences(config, loaded, error));
+    auto controls = load_preferences(config);
+    assert(controls.keys[0] == SDL_SCANCODE_LCTRL && controls.keys[1] == SDL_SCANCODE_UNKNOWN);
+    assert(controls.menu_button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    {
+        std::ofstream f(config);
+        f << "keys 9999 1\nmenu_button -1\n";
+    }
+    controls = load_preferences(config);
+    assert(controls.keys == default_keys);
+    assert(controls.menu_button == SDL_GAMEPAD_BUTTON_BACK);
+    assert(!save_preferences(dir / "missing" / "config", prefs, error));
+    assert(!error.empty());
+    std::filesystem::remove_all(dir);
+    std::cout << "PASS: disc validation, cancellation, mismatch, preferences and write errors\n";
+    if (argc > 1) {
+        auto info = inspect_disc(argv[1]);
+        std::cout << info.message << '\n';
+        if (!info.supported)
+            return 1;
+        auto check = verify_disc(argv[1], cancel, progress);
+        std::cout << check.message << '\n';
+        if (check.state == VerifyState::Error || check.state == VerifyState::Canceled)
+            return 1;
+    }
+}

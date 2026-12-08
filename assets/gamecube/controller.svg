@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="482" height="370" viewBox="40 36 482 370">
+  <title>Indigo GameCube controller</title>
+  <desc>Flat controller illustration with separate main-stick and C-stick caps.</desc>
+  <g id="shell" stroke="#242239" stroke-width="6" stroke-linejoin="round" stroke-linecap="round">
+    <g id="grips" fill="#514c87">
+      <path d="M75 135 C70 167 51 240 51 291 L52 356 Q53 389 68 395 Q89 404 103 374
+               L142 269 Q150 245 171 224 L143 151 Z"/>
+      <path d="M464 141 Q493 146 502 205 L513 300 L511 356 Q509 387 493 395
+               Q473 401 460 373 L421 272 Q410 245 390 230 L411 162 Z"/>
+      <g stroke="#7771ac" stroke-width="5" fill="none">
+        <path d="M67 300 L66 347 Q66 368 72 372"/>
+        <path d="M497 298 L498 344 Q497 361 491 367"/>
+      </g>
+    </g>
+    <path id="front-face" fill="#6962a8"
+          d="M64 147 C64 104 91 73 127 65 C150 60 169 60 185 54 Q224 42 279 42
+             Q331 42 372 54 C390 60 405 59 428 64 C472 71 496 101 500 142
+             C505 178 493 200 468 214 C448 225 425 231 416 246
+             C411 276 401 294 385 305 C361 321 329 316 311 297
+             C288 273 291 244 310 221 L334 194 Q281 184 227 194
+             L248 220 C270 245 269 273 251 295 C231 318 199 323 172 307
+             C151 294 143 272 139 246 C130 231 109 226 90 212 C70 198 59 176 64 147 Z"/>
+    <g fill="none" stroke-linecap="round">
+      <path d="M162 67 Q220 50 270 50" stroke="#918dc5" stroke-width="5"/>
+      <path d="M151 249 Q158 285 185 301 M309 273 Q319 298 345 303"
+            stroke="#555088" stroke-width="6"/>
+    </g>
+    <path id="z-button" d="M397 62 Q409 51 428 55 Q462 62 476 83 L473 92
+            Q449 79 432 74 Q414 68 397 66 Z" fill="#856da9" stroke-width="4"/>
+    <g id="shoulders" fill="#a4acbb" stroke-width="4">
+      <path id="l-shoulder" d="M83 101 Q81 85 94 72 Q115 52 139 55 Q146 55 150 59 L145 64
+              Q113 65 94 87 L87 101 Z"/>
+      <path id="r-shoulder" d="M456 64 Q457 59 465 61 Q485 66 496 89 Q501 101 496 107 L491 108
+              Q478 81 459 69 Z"/>
+    </g>
+  </g>
+
+  <g id="gates" stroke-linejoin="round">
+    <path d="M116 100 L156 99 L181 122 L184 159 L163 186 L119 189 L94 162 L94 124 Z"
+          fill="#555088" stroke="#5e5893" stroke-width="4"/>
+    <path id="main-gate" d="M120 107 L154 107 L176 129 L176 157 L157 178 L119 178 L99 158 L99 129 Z"
+          fill="#36334d" stroke="#27253d" stroke-width="5"/>
+    <path d="M340 209 L373 210 L394 229 L398 263 L378 288 L339 291 L314 270 L313 231 Z"
+          fill="#555088" stroke="#5e5893" stroke-width="4"/>
+    <path id="c-gate" d="M342 216 L369 216 L388 235 L391 262 L373 283 L340 284 L321 266 L319 239 Z"
+          fill="#89734a" stroke="#2d2941" stroke-width="5"/>
+  </g>
+
+  <g id="buttons" stroke="#29263e" stroke-width="4.5" stroke-linejoin="round">
+    <path id="dpad-bed" fill="#514c87" stroke="none"
+          d="M202 211 C229 211 246 229 246 252 C246 276 228 295 202 295
+             C178 295 160 277 160 253 C160 230 177 211 202 211Z"/>
+    <path id="dpad" fill="#afb5c2"
+          d="M195 220 H210 Q214 220 214 224 V241 H232 Q236 241 236 245 V260
+             Q236 264 232 264 H214 V280 Q214 284 210 284 H195 Q191 284 191 280
+             V264 H175 Q171 264 171 260 V245 Q171 241 175 241 H191 V224 Q191 220 195 220Z"/>
+    <circle cx="203" cy="252" r="5.5" fill="#aeb7cb" stroke="none"/>
+    <path id="y-button" fill="#afb5c2"
+          d="M384 105 Q389 92 405 88 Q423 83 430 92 Q437 101 430 109 Q427 113 417 113
+             Q408 113 399 119 Q390 123 385 117 Q381 112 384 105Z"/>
+    <path id="x-button" fill="#afb5c2"
+          d="M458 117 Q467 111 476 118 Q484 125 488 142 Q492 157 482 164
+             Q470 171 463 161 Q460 157 459 149 Q459 139 454 131 Q449 123 458 117Z"/>
+    <circle id="a-button" cx="422" cy="151.5" r="28.5" fill="#629e87"/>
+    <circle id="b-button" cx="370" cy="178" r="18.5" fill="#b57876"/>
+    <circle id="start-button" cx="280.5" cy="157.5" r="12" fill="#afb5c2"/>
+  </g>
+
+  <!-- Keep each cap in its own layer so the trainer can move it with analog input. -->
+  <g id="main-cap" fill="none" stroke-linecap="round">
+    <circle cx="138" cy="144" r="25.5" fill="#c8d1de" stroke="#27253d" stroke-width="4.5"/>
+    <circle cx="138" cy="144" r="15.5" stroke="#8e9db2" stroke-width="3.5"/>
+    <circle cx="138" cy="144" r="8" stroke="#a6b4c5" stroke-width="2.5"/>
+  </g>
+  <g id="c-cap" fill="none" stroke-linecap="round">
+    <circle cx="356" cy="251" r="19" fill="#c5aa65" stroke="#513c2b" stroke-width="3.8"/>
+    <path d="M362 245 Q357 241 352 244 Q347 247 348 253 Q349 261 357 260 Q361 259 363 257"
+          stroke="#795d2c" stroke-width="3.5"/>
+  </g>
+
+  <!-- Actual ink outlines; each is centered inside its molded button. -->
+  <g id="labels" fill="#172635" fill-rule="evenodd">
+    <path id="label-a" d="M409.5 163.5 L418.5 139 H425.5 L434.5 163.5 H428.2 L426.8 159 H417.2 L415.8 163.5 Z
+                          M418.8 153.9 H425.2 L422 144.9 Z"/>
+    <path id="label-b" transform="translate(-.6 0)" d="M362.2 167.8 H370.7 Q378.5 167.8 378.5 173.1 Q378.5 176.4 375.7 177.4
+                          Q379.3 178.4 379.3 182.2 Q379.3 188.2 370.8 188.2 H362.2 Z
+                          M367.3 171.9 V175.7 H370.4 Q373.1 175.7 373.1 173.7 Q373.1 171.9 370.5 171.9 Z
+                          M367.3 179.5 V184.1 H370.9 Q373.9 184.1 373.9 181.8 Q373.9 179.5 370.9 179.5 Z"/>
+    <path id="label-x" d="M461.6 130.5 H467.8 L471 136.6 L474.2 130.5 H480.4 L474.1 140.8
+                          L480.8 151.5 H474.4 L471 145 L467.6 151.5 H461.2 L467.9 140.8 Z"/>
+    <path id="label-y" d="M399.5 93 H405 L408.8 99.5 L412.6 93 H418.1 L411.3 104.5 V109.7
+                          H406.3 V104.5 Z"/>
+    <g id="shoulder-labels" fill="#f3f6f9">
+      <path id="label-z" transform="translate(439.7 68.7) rotate(19)" d="M-8 -6.6 H8 V-3.1 L-1.2 3 H8 V6.6 H-8
+                                V3.1 L1.2 -3 H-8 Z"/>
+      <path id="label-l" d="M62 37.5 H66.9 V50.8 H76 V55 H62 Z"/>
+      <path id="label-r" d="M406 37 H415 Q422 37 422 43.1 Q422 47.1 418.5 48.4 L423 55 H417.2 L413.4 49.2
+                            H411 V55 H406 Z M411 41 V45.3 H414.3 Q417.1 45.3 417.1 43.1 Q417.1 41 414.3 41 Z"/>
+    </g>
+  </g>
+</svg>

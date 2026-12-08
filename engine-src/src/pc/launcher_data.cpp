@@ -1,0 +1,605 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "launcher_data.hpp"
+#include "disc_open.h"
+#include "training_retail.h"
+#include <nod.h>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+#include <iomanip>
+#include <memory>
+#include <sstream>
+#include <vector>
+
+#if defined(__APPLE__)
+#include <CommonCrypto/CommonDigest.h>
+#define MELEE_USE_COMMONCRYPTO 1
+#endif
+
+#ifdef _WIN32
+#include <io.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#define fsync _commit
+#if defined(_MSC_VER)
+static inline int mkstemp(char* tmpl) {
+    char* name = _mktemp(tmpl);
+    if (!name)
+        return -1;
+    return _open(name, _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY, _S_IREAD | _S_IWRITE);
+}
+#endif
+#else
+#include <unistd.h>
+#endif
+
+#if defined(__has_include) && !defined(MELEE_USE_BUILTIN_SHA1)
+#if __has_include(<openssl/evp.h>) && !defined(MELEE_USE_BCRYPT)
+#define MELEE_USE_OPENSSL 1
+#include <openssl/evp.h>
+#endif
+#endif
+
+#if !defined(MELEE_USE_OPENSSL) && defined(_WIN32)
+#define MELEE_USE_BCRYPT 1
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <bcrypt.h>
+#endif
+
+#include "training_disc.inc"
+
+namespace launcher {
+namespace {
+using Disc = std::unique_ptr<NodHandle, decltype(&nod_free)>;
+std::string nod_error() {
+    const char* message = nod_error_message();
+    return message ? message : "Could not read disc image.";
+}
+Disc open_disc(const std::string& path) {
+    NodHandle* handle = nullptr;
+    pc_open_nod_disc(path.c_str(), &handle);
+    return Disc(handle, nod_free);
+}
+DiscInfo inspect_handle(NodHandle* disc) {
+    NodDiscHeader header{};
+    if (nod_disc_header(disc, &header) != NOD_RESULT_OK)
+        return {false, "Invalid disc header: " + nod_error()};
+    constexpr unsigned char magic[] = {0xc2, 0x33, 0x9f, 0x3d};
+    if (std::memcmp(header.gcn_magic, magic, 4) != 0)
+        return {false, "Choose a GameCube disc image."};
+    if (std::memcmp(header.game_id, "GALE01", 6) != 0) {
+        if (std::memcmp(header.game_id, "GAL", 3) == 0)
+            return {false,
+                "Choose an unmodified Melee USA revision 2 (NTSC-U 1.02) ISO."};
+        return {false, "Wrong game. Choose Super Smash Bros. Melee USA revision 2."};
+    }
+    if (header.disc_version != 2 || header.disc_num != 0)
+        return {false, "Unsupported revision. This port requires Melee NTSC-U 1.02 (revision 2)."};
+    return {true, "Super Smash Bros. Melee / USA / Revision 2 (1.02)"};
+}
+
+class Sha1Hasher {
+public:
+    bool ok = false;
+#if defined(MELEE_USE_COMMONCRYPTO)
+    // Disc identity is a compatibility checksum. Use the platform's accelerated
+    // streaming implementation so a complete asset check does not delay boot.
+    CC_SHA1_CTX ctx{};
+    Sha1Hasher() { ok = CC_SHA1_Init(&ctx) == 1; }
+    bool update(const void* data, size_t len) {
+        const uint8_t* cursor = static_cast<const uint8_t*>(data);
+        while (len) {
+            const CC_LONG count = static_cast<CC_LONG>(std::min<size_t>(len, UINT32_MAX));
+            if (CC_SHA1_Update(&ctx, cursor, count) != 1) return false;
+            cursor += count;
+            len -= count;
+        }
+        return true;
+    }
+    bool finish(std::string& hex) {
+        uint8_t digest[CC_SHA1_DIGEST_LENGTH];
+        if (CC_SHA1_Final(digest, &ctx) != 1) return false;
+        std::ostringstream ss;
+        for (unsigned char byte : digest)
+            ss << std::hex << std::setw(2) << std::setfill('0') << unsigned(byte);
+        hex = ss.str();
+        return true;
+    }
+#elif defined(MELEE_USE_OPENSSL)
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx{nullptr, EVP_MD_CTX_free};
+    Sha1Hasher() {
+        ctx.reset(EVP_MD_CTX_new());
+        if (ctx && EVP_DigestInit_ex(ctx.get(), EVP_sha1(), nullptr) == 1) {
+            ok = true;
+        }
+    }
+    bool update(const void* data, size_t len) {
+        return EVP_DigestUpdate(ctx.get(), data, len) == 1;
+    }
+    bool finish(std::string& hex) {
+        std::array<unsigned char, EVP_MAX_MD_SIZE> digest{};
+        unsigned len = 0;
+        if (EVP_DigestFinal_ex(ctx.get(), digest.data(), &len) != 1)
+            return false;
+        std::ostringstream ss;
+        for (unsigned i = 0; i < len; ++i)
+            ss << std::hex << std::setw(2) << std::setfill('0') << unsigned(digest[i]);
+        hex = ss.str();
+        return true;
+    }
+#elif defined(MELEE_USE_BCRYPT)
+    BCRYPT_ALG_HANDLE hAlg = NULL;
+    BCRYPT_HASH_HANDLE hHash = NULL;
+    std::vector<UCHAR> hashObj;
+    Sha1Hasher() {
+        if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA1_ALGORITHM, NULL, 0) >= 0) {
+            DWORD objSize = 0, dataLen = 0;
+            if (BCryptGetProperty(hAlg, BCRYPT_OBJECT_LENGTH, (PUCHAR)&objSize, sizeof(objSize),
+                    &dataLen, 0) >= 0)
+            {
+                hashObj.resize(objSize);
+                if (BCryptCreateHash(hAlg, &hHash, hashObj.data(), objSize, NULL, 0, 0) >= 0) {
+                    ok = true;
+                }
+            }
+        }
+    }
+    ~Sha1Hasher() {
+        if (hHash)
+            BCryptDestroyHash(hHash);
+        if (hAlg)
+            BCryptCloseAlgorithmProvider(hAlg, 0);
+    }
+    bool update(const void* data, size_t len) {
+        return BCryptHashData(hHash, (PUCHAR)data, (ULONG)len, 0) >= 0;
+    }
+    bool finish(std::string& hex) {
+        UCHAR digest[20] = {0};
+        if (BCryptFinishHash(hHash, digest, sizeof(digest), 0) < 0)
+            return false;
+        std::ostringstream ss;
+        for (unsigned i = 0; i < 20; ++i)
+            ss << std::hex << std::setw(2) << std::setfill('0') << unsigned(digest[i]);
+        hex = ss.str();
+        return true;
+    }
+#else
+    struct Sha1Internal {
+        uint32_t state[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+        uint64_t count = 0;
+        uint8_t buffer[64] = {0};
+
+        static inline uint32_t rol(uint32_t value, size_t bits) {
+            return (value << bits) | (value >> (32 - bits));
+        }
+
+        static void transform(uint32_t state[5], const uint8_t buf[64]) {
+            uint32_t a = state[0], b = state[1], c = state[2], d = state[3], e = state[4];
+            uint32_t block[80];
+            for (size_t i = 0; i < 16; ++i) {
+                block[i] = ((uint32_t)buf[i * 4] << 24) | ((uint32_t)buf[i * 4 + 1] << 16) |
+                           ((uint32_t)buf[i * 4 + 2] << 8) | (uint32_t)buf[i * 4 + 3];
+            }
+            for (size_t i = 16; i < 80; ++i) {
+                block[i] = rol(block[i - 3] ^ block[i - 8] ^ block[i - 14] ^ block[i - 16], 1);
+            }
+            for (size_t i = 0; i < 80; ++i) {
+                uint32_t f, k;
+                if (i < 20) {
+                    f = (b & c) | ((~b) & d);
+                    k = 0x5A827999;
+                } else if (i < 40) {
+                    f = b ^ c ^ d;
+                    k = 0x6ED9EBA1;
+                } else if (i < 60) {
+                    f = (b & c) | (b & d) | (c & d);
+                    k = 0x8F1BBCDC;
+                } else {
+                    f = b ^ c ^ d;
+                    k = 0xCA62C1D6;
+                }
+                uint32_t temp = rol(a, 5) + f + e + k + block[i];
+                e = d;
+                d = c;
+                c = rol(b, 30);
+                b = a;
+                a = temp;
+            }
+            state[0] += a;
+            state[1] += b;
+            state[2] += c;
+            state[3] += d;
+            state[4] += e;
+        }
+
+        void update(const uint8_t* data, size_t len) {
+            for (size_t i = 0; i < len; ++i) {
+                buffer[count % 64] = data[i];
+                count++;
+                if ((count % 64) == 0) {
+                    transform(state, buffer);
+                }
+            }
+        }
+
+        void finish(uint8_t digest[20]) {
+            uint64_t totalBits = count * 8;
+            update((const uint8_t*)"\x80", 1);
+            while ((count % 64) != 56) {
+                update((const uint8_t*)"\0", 1);
+            }
+            for (int i = 7; i >= 0; --i) {
+                uint8_t byte = (totalBits >> (i * 8)) & 0xFF;
+                update(&byte, 1);
+            }
+            for (size_t i = 0; i < 5; ++i) {
+                digest[i * 4] = (state[i] >> 24) & 0xFF;
+                digest[i * 4 + 1] = (state[i] >> 16) & 0xFF;
+                digest[i * 4 + 2] = (state[i] >> 8) & 0xFF;
+                digest[i * 4 + 3] = state[i] & 0xFF;
+            }
+        }
+    } sha1;
+
+    Sha1Hasher() { ok = true; }
+    bool update(const void* data, size_t len) {
+        sha1.update(reinterpret_cast<const uint8_t*>(data), len);
+        return true;
+    }
+    bool finish(std::string& hex) {
+        uint8_t digest[20];
+        sha1.finish(digest);
+        std::ostringstream ss;
+        for (unsigned i = 0; i < 20; ++i)
+            ss << std::hex << std::setw(2) << std::setfill('0') << unsigned(digest[i]);
+        hex = ss.str();
+        return true;
+    }
+#endif
+};
+}  // namespace
+
+static bool is_content_uri(const std::string& path) {
+    return path.rfind("content://", 0) == 0;
+}
+
+DiscInfo inspect_disc(const std::string& path) {
+    std::error_code ec;
+    if (path.empty() || (!is_content_uri(path) && !std::filesystem::is_regular_file(std::filesystem::u8path(path), ec)))
+        return {false, "Disc image is missing or cannot be accessed. Choose a disc to continue."};
+    auto disc = open_disc(path);
+    if (!disc)
+        return {false, "Cannot open disc image: " + nod_error()};
+    auto info = inspect_handle(disc.get());
+    if (info.supported) {
+        std::atomic_bool cancel{false};std::atomic_uint progress{0};
+        Verification checked;
+#ifdef _WIN32
+        if (!verified_training_disc(path, checked))
+#endif
+            checked = verify_disc(path,cancel,progress);
+        if (checked.state != VerifyState::Verified) return {false,checked.message};
+    }
+    return info;
+}
+
+Verification verify_disc(
+    const std::string& path, std::atomic_bool& cancel, std::atomic_uint& progress) {
+    progress = 0;
+    if (cancel)
+        return {VerifyState::Canceled, "Verification canceled."};
+    auto disc = open_disc(path);
+    if (!disc)
+        return {VerifyState::Error, nod_error()};
+    auto info = inspect_handle(disc.get());
+    if (!info.supported)
+        return {VerifyState::Error, info.message};
+    // Redump DAT: libretro/libretro-database, metadat/redump/Nintendo - GameCube.dat
+    // Super Smash Bros. Melee (USA) (En,Ja) (Rev 2), decoded ISO size 1459978240.
+    const auto expected_size = PC_TRAINING_DISC_BYTES;
+    const char* expected_sha1 = PC_TRAINING_DISC_SHA1;
+    auto size = nod_disc_size(disc.get());
+    if (size != expected_size)
+        return {
+            VerifyState::Mismatch, "Disc size does not match the configured asset image."};
+    Sha1Hasher hash;
+    if (!hash.ok)
+        return {VerifyState::Error, "Could not initialize disc verification."};
+    if (nod_seek(disc.get(), 0, SEEK_SET) < 0)
+        return {VerifyState::Error, nod_error()};
+    std::vector<uint8_t> buffer(1024 * 1024);
+    uint64_t total = 0;
+    while (total < size) {
+        if (cancel)
+            return {VerifyState::Canceled, "Verification canceled."};
+        auto count =
+            nod_read(disc.get(), buffer.data(), std::min<uint64_t>(buffer.size(), size - total));
+        if (count <= 0)
+            return {VerifyState::Error, "Disc read failed during verification: " + nod_error()};
+        if (!hash.update(buffer.data(), count))
+            return {VerifyState::Error, "Could not hash disc data."};
+        total += count;
+        progress = static_cast<unsigned>(total * 100 / size);
+    }
+    if (cancel)
+        return {VerifyState::Canceled, "Verification canceled."};
+    std::string hex;
+    if (!hash.finish(hex))
+        return {VerifyState::Error, "Could not finish disc verification."};
+    if (hex != expected_sha1)
+        return {VerifyState::Mismatch,
+            "Choose an unmodified Super Smash Bros. Melee USA revision 2 (NTSC-U 1.02) ISO."};
+    return {VerifyState::Verified, "Verified / matches this native build."};
+}
+
+bool parse_direct_port(const std::string& text, int& port) {
+    if (text.empty() || text.size() > 5)
+        return false;
+    int value = 0;
+    for (const char c : text) {
+        if (c < '0' || c > '9')
+            return false;
+        value = value * 10 + c - '0';
+    }
+    if (value < 1 || value > 65535)
+        return false;
+    port = value;
+    return true;
+}
+
+bool valid_direct_host(const std::string& host) {
+    if (host.empty() || host.size() > 253)
+        return false;
+    bool numeric = true;
+    size_t start = 0;
+    int labels = 0;
+    while (start < host.size()) {
+        auto end = host.find('.', start);
+        if (end == std::string::npos)
+            end = host.size();
+        const auto size = end - start;
+        if (size == 0 || size > 63 || host[start] == '-' || host[end - 1] == '-')
+            return false;
+        for (size_t i = start; i < end; ++i) {
+            const char c = host[i];
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    (c >= '0' && c <= '9') || c == '-'))
+                return false;
+            if (c < '0' || c > '9')
+                numeric = false;
+        }
+        ++labels;
+        start = end + 1;
+    }
+    if (host.back() == '.')
+        return false;
+    if (numeric) {
+        if (labels != 4)
+            return false;
+        std::istringstream parts(host);
+        std::string part;
+        while (std::getline(parts, part, '.')) {
+            if (part.size() > 3 || std::stoi(part) > 255)
+                return false;
+        }
+    }
+    return true;
+}
+
+Preferences load_preferences(const std::filesystem::path& path) {
+    Preferences prefs;
+    std::ifstream file(path);
+    std::string line;
+    while (std::getline(file, line)) {
+        std::istringstream row(line);
+        std::string key;
+        row >> key;
+        if (key == "net_name" || key == "net_target") {
+            std::string value;
+            if (row >> std::quoted(value)) {
+                bool valid = value.size() <= (key == "net_name" ? 8u : 17u);
+                for (char& c : value) {
+                    if (c >= 'a' && c <= 'z')
+                        c -= 'a' - 'A';
+                    if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                            (key == "net_target" && c == '#')))
+                        valid = false;
+                }
+                if (valid && (key != "net_name" || !value.empty()))
+                    (key == "net_name" ? prefs.net_name : prefs.net_target) = value;
+            }
+        } else if (key == "direct_host") {
+            std::string value;
+            if (row >> std::quoted(value) && valid_direct_host(value))
+                prefs.direct_host = value;
+        } else if (key == "direct_local_port" || key == "direct_remote_port") {
+            std::string value;
+            int port;
+            if (row >> value && parse_direct_port(value, port))
+                (key == "direct_local_port" ? prefs.direct_local_port : prefs.direct_remote_port) = port;
+        } else if (key == "simulated_latency_ms" || key == "simulated_jitter_ms") {
+            int value;
+            if (row >> value && value >= 0 &&
+                value <= (key == "simulated_latency_ms" ? 250 : 100))
+                (key == "simulated_latency_ms" ? prefs.simulated_latency_ms : prefs.simulated_jitter_ms) = value;
+        } else if (key == "net_delay" || key == "net_port") {
+            int value;
+            if (row >> value && value >= 0 &&
+                value <= (key == "net_delay" ? 4 : 65535))
+                (key == "net_delay" ? prefs.net_delay : prefs.net_port) = value;
+        } else if (key == "menu_button") {
+            int value;
+            if (row >> value && value >= 0 && value < SDL_GAMEPAD_BUTTON_COUNT)
+                prefs.menu_button = value;
+        } else if (key == "keys") {
+            auto keys = prefs.keys;
+            bool valid = true;
+            for (int& code : keys) {
+                if (!(row >> code) || code < 0 || code >= SDL_SCANCODE_COUNT ||
+                    code == SDL_SCANCODE_F1 || code == SDL_SCANCODE_ESCAPE)
+                    valid = false;
+            }
+            if (valid)
+                prefs.keys = keys;
+        } else if (key == "disc") {
+            std::string value;
+            if (row >> std::quoted(value))
+                prefs.disc = value;
+        } else if (key == "vsync" || key == "fullscreen") {
+            int value;
+            if (row >> value && (value == 0 || value == 1))
+                (key == "vsync" ? prefs.vsync : prefs.fullscreen) = value;
+        } else if (key == "widescreen") {
+            int value;
+            if (row >> value && value >= 0 && value <= 2)
+                prefs.widescreen = value;
+        } else if (key == "match_health_hud" || key == "google_probe") {
+            int value;
+            if (row >> value && (value == 0 || value == 1))
+                (key == "match_health_hud" ? prefs.match_health_hud : prefs.google_probe) = value;
+        } else if (key == "connection_quality_hud") {
+            int value;
+            if (row >> value && (value == 0 || value == 1)) prefs.connection_quality_hud = value;
+        } else if (key == "quality_window") {
+            int value;
+            if (row >> value && value >= 0 && value < 7) prefs.quality_window = value;
+        } else if (key == "flight_recorder") {
+            int value;
+            if (row >> value && (value == 0 || value == 1))
+                prefs.flight_recorder = value;
+        } else if (key == "mute" || key == "fps") {
+            int value;
+            if (row >> value && (value == 0 || value == 1))
+                (key == "mute" ? prefs.mute : prefs.fps) = value;
+        } else if (key == "render_scale" || key == "volume") {
+            float value;
+            if (row >> value && std::isfinite(value) && value >= 0 &&
+                value <= (key == "volume" ? 1 : 10))
+                (key == "volume" ? prefs.volume : prefs.render_scale) = value;
+        } else if (key == "filter_mode") {
+            int value;
+            if (row >> value && value >= 0 && value <= 3)
+                prefs.filter_mode = value;
+        } else if (key == "backend") {
+            int value;
+            if (row >> value && value >= 0 && value <= 3)
+                prefs.backend = value;
+        } else if (key == "msaa") {
+            // Only 1x and 4x exist on this renderer; see aurora's clamp.
+            int value;
+            if (row >> value && (value == 1 || value == 4))
+                prefs.msaa = value;
+        } else if (key == "anisotropy") {
+            int value;
+            if (row >> value &&
+                (value == 1 || value == 2 || value == 4 || value == 8 || value == 16))
+                prefs.anisotropy = value;
+        } else if (key == "scale") {
+            float value;
+            if (row >> value && std::isfinite(value) && value >= 0.75f && value <= 1.5f)
+                prefs.scale = value;
+        } else if (key == "check_updates" || key == "custom_textures" || key == "unlock_all" ||
+                   key == "frozen_stadium" || key == "free_camera" || key == "ucf" ||
+                   key == "reverb")
+        {
+            int value;
+            if (row >> value && (value == 0 || value == 1)) {
+                if (key == "check_updates")
+                    prefs.check_updates = value;
+                else if (key == "custom_textures")
+                    prefs.custom_textures = value;
+                else if (key == "unlock_all")
+                    prefs.unlock_all = value;
+                else if (key == "frozen_stadium")
+                    prefs.frozen_stadium = value;
+                else if (key == "free_camera")
+                    prefs.free_camera = value;
+                else if (key == "ucf")
+                    prefs.ucf = value;
+                else if (key == "reverb")
+                    prefs.reverb = value;
+            }
+        } else if (key == "hud_mode") {
+            int value;
+            if (row >> value && (value == 0 || value == 1))
+                prefs.hud_mode = value;
+        } else if (key == "music_volume" || key == "sfx_volume") {
+            float value;
+            if (row >> value && std::isfinite(value) && value >= 0.0f && value <= 1.0f)
+                (key == "music_volume" ? prefs.music_volume : prefs.sfx_volume) = value;
+        } else if (key == "install_id") {
+            row >> std::hex >> prefs.install_id;
+        }
+    }
+    return prefs;
+}
+
+bool save_preferences(
+    const std::filesystem::path& path, const Preferences& prefs, std::string& error) {
+    // A sibling temporary file keeps replacement atomic on the preference filesystem.
+    std::string pattern = path.string() + ".XXXXXX";
+    int fd = mkstemp(pattern.data());
+    if (fd < 0) {
+        error = "Could not save launcher settings: " + std::string(std::strerror(errno));
+        return false;
+    }
+    std::ostringstream text;
+    text << "net_name " << std::quoted(prefs.net_name) << "\nnet_target "
+         << std::quoted(prefs.net_target) << "\nnet_delay " << prefs.net_delay << "\nnet_port "
+         << prefs.net_port << "\n";
+    text << "direct_host " << std::quoted(prefs.direct_host)
+         << "\ndirect_local_port " << prefs.direct_local_port
+         << "\ndirect_remote_port " << prefs.direct_remote_port
+         << "\nsimulated_latency_ms " << prefs.simulated_latency_ms
+         << "\nsimulated_jitter_ms " << prefs.simulated_jitter_ms << '\n';
+    text << "disc " << std::quoted(prefs.disc) << "\nvsync " << prefs.vsync << "\nfullscreen "
+         << prefs.fullscreen << "\nscale " << prefs.scale << '\n'
+         << "render_scale " << prefs.render_scale << "\nvolume " << prefs.volume << "\nmsaa "
+         << prefs.msaa << "\nanisotropy " << prefs.anisotropy << "\nwidescreen " << prefs.widescreen
+         << "\nmute " << prefs.mute << "\nfps " << prefs.fps
+         << "\nflight_recorder " << prefs.flight_recorder
+         << "\nconnection_quality_hud " << prefs.connection_quality_hud << "\nquality_window " << prefs.quality_window
+         << "\nmatch_health_hud " << prefs.match_health_hud << "\ngoogle_probe " << prefs.google_probe << "\nfilter_mode "
+         << prefs.filter_mode << "\nbackend " << prefs.backend << "\ncheck_updates "
+         << prefs.check_updates << "\ncustom_textures " << prefs.custom_textures << "\nunlock_all "
+         << prefs.unlock_all << "\nhud_mode " << prefs.hud_mode << "\nfrozen_stadium "
+         << prefs.frozen_stadium << "\nfree_camera " << prefs.free_camera << "\nucf " << prefs.ucf
+         << "\nmusic_volume " << prefs.music_volume << "\nsfx_volume " << prefs.sfx_volume
+         << "\ninstall_id " << std::hex << prefs.install_id << std::dec << '\n';
+    text << "reverb " << prefs.reverb << '\n'
+         << "menu_button " << prefs.menu_button << '\n'
+         << "keys";
+    for (int code : prefs.keys)
+        text << ' ' << code;
+    text << '\n';
+    auto data = text.str();
+    size_t done = 0;
+    bool ok = true;
+    while (done < data.size()) {
+        auto n = write(fd, data.data() + done, data.size() - done);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0) {
+            ok = false;
+            break;
+        }
+        done += n;
+    }
+    if (ok && fsync(fd) != 0)
+        ok = false;
+    if (close(fd) != 0)
+        ok = false;
+    std::error_code ec;
+    if (ok) {
+        std::filesystem::rename(pattern, path, ec);
+        ok = !ec;
+    }
+    if (!ok) {
+        std::filesystem::remove(pattern, ec);
+        error = "Could not save launcher settings.";
+    }
+    return ok;
+}
+}  // namespace launcher

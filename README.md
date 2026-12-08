@@ -1,0 +1,13 @@
+# Melee Training Lab
+
+This is my personal project that I use to explore situations in online matches.
+
+I used to mark these spots with [Fiction’s Melee Improover](https://github.com/Fiction52s/Melee-Improover) and lab them out in [UnclePunch’s Training Mode](https://github.com/UnclePunch/Training-Mode). This is a native desktop app that is heavily inspired by that workflow.
+
+Here’s a match where I tried to catch an early Falco Phantasm, got hit by his low up-B, and used three variations to figure out the solution.
+
+https://github.com/user-attachments/assets/48c147fa-93fe-4e29-b1a1-d026f0b6528c
+
+To try it on Windows, run **MeleeTrainingLab-Setup.exe** and point it at your unmodified **US 1.02 Melee ISO**. It finds your Slippi replay folder automatically. You can add others under **Library → Replay folders…**.
+
+[Download for Windows](https://github.com/sam-sharps/melee-training-lab/releases)

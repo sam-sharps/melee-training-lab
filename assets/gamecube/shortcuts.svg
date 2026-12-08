@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="720" height="144" viewBox="0 0 120 24">
+  <title>GameCube D-pad and Start shortcuts</title>
+  <defs>
+    <path id="cross" d="M9.5 2.2h5a1.2 1.2 0 0 1 1.2 1.2v4.9h4.9a1.2 1.2 0 0 1 1.2 1.2v5a1.2 1.2 0 0 1-1.2 1.2h-4.9v4.9a1.2 1.2 0 0 1-1.2 1.2h-5a1.2 1.2 0 0 1-1.2-1.2v-4.9H3.4a1.2 1.2 0 0 1-1.2-1.2v-5a1.2 1.2 0 0 1 1.2-1.2h4.9V3.4a1.2 1.2 0 0 1 1.2-1.2Z"/>
+    <g id="dpad" stroke-linejoin="round">
+      <use xlink:href="#cross" fill="#8788a2" stroke="#242239" stroke-width="1.5"/>
+      <use xlink:href="#cross" transform="translate(0 -.7)" fill="#dce1e9" stroke="#242239" stroke-width="1.25"/>
+      <circle cx="12" cy="11.7" r="1.65" fill="#a8afc4"/>
+    </g>
+    <g id="selected">
+      <path d="M3.5 8.5h5.9v6.3H3.5q-.7 0-.7-.7V9.2q0-.7.7-.7Z" fill="#087d83"/>
+      <path d="m4 11.6 3.5-2.1v4.2Z" fill="#fff"/>
+    </g>
+  </defs>
+  <g id="left"><use xlink:href="#dpad"/><use xlink:href="#selected"/></g>
+  <g id="right" transform="translate(24)"><use xlink:href="#dpad"/><use xlink:href="#selected" transform="rotate(180 12 11.7)"/></g>
+  <g id="up" transform="translate(48)"><use xlink:href="#dpad"/><use xlink:href="#selected" transform="rotate(90 12 11.7)"/></g>
+  <g id="down" transform="translate(72)"><use xlink:href="#dpad"/><use xlink:href="#selected" transform="rotate(-90 12 11.7)"/></g>
+  <g id="start" transform="translate(96)">
+    <circle cx="12" cy="12.8" r="7.3" fill="#9498b1" stroke="#242239" stroke-width="1.7"/>
+    <circle cx="12" cy="11.4" r="6.8" fill="#dce1e9" stroke="#242239" stroke-width="1.2"/>
+  </g>
+</svg>

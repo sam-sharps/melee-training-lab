@@ -1,0 +1,185 @@
+"""Exercise timeline geometry, inclusive trims and native Tk input bindings."""
+
+import unittest
+
+try:
+    import _tkinter
+    import tkinter as tk
+    from clip_timeline import ClipTimeline
+except ModuleNotFoundError as exc:
+    if exc.name not in ("tkinter", "_tkinter"):
+        raise
+    tk = None
+
+
+@unittest.skipUnless(tk, "Python/Tk is unavailable")
+class TimelineTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            cls.root = tk.Tk()
+        except tk.TclError as exc:
+            raise unittest.SkipTest(f"Tk display is unavailable: {exc}") from exc
+        cls.root.withdraw()
+        cls.root.attributes("-alpha", 0)
+        cls.root.geometry("780x90+15000+15000")
+        cls.root.deiconify()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.root.destroy()
+
+    def setUp(self):
+        self.scrubs, self.trims = [], []
+
+        def scrub(frame, phase):
+            self.scrubs.append((frame, phase))
+            if phase == "commit":
+                self.bar.set_position(frame)
+
+        def trim(edge, frame, phase):
+            self.trims.append((edge, frame, phase))
+            if phase == "commit":
+                start, end = self.bar.start, self.bar.end
+                start, end = (frame, max(frame, end)) if edge == "start" else (min(start, frame), frame)
+                self.bar.set_range(self.bar.first, self.bar.last, self.bar.marker, start, end,
+                                   preload_start=self.bar.preload_start)
+
+        self.bar = ClipTimeline(self.root, on_scrub=scrub, on_trim=trim)
+        self.bar.pack(fill="x")
+        self.addCleanup(self.bar.destroy)
+        self.bar.set_range(-123, 20000, 13000, 12640, 13180, preload_start=11200)
+        self.pump()
+
+    def pump(self):
+        # Legacy Aqua Tk continuously offers paint events for transparent
+        # windows. Dispatch a bounded turn of the native event loop.
+        for _ in range(30):
+            if not self.root.tk.dooneevent(_tkinter.DONT_WAIT):
+                break
+
+    def event(self, name, x, y):
+        self.bar.event_generate(name, x=round(x), y=round(y))
+        self.pump()
+
+    def drag(self, edge, delta_pixels):
+        x, y = self.bar.handle_point(edge)
+        self.event("<ButtonPress-1>", x, y)
+        self.event("<B1-Motion>", x + delta_pixels, y)
+        self.event("<ButtonRelease-1>", x + delta_pixels, y)
+
+    def test_view_and_scrubbing_are_independent_of_the_saved_clip(self):
+        b = self.bar
+        self.assertEqual((b.view_first, b.view_last), (11200, 13720))
+        b.zoom_button.invoke()
+        self.assertEqual((b.view_first, b.view_last), (-123, 20000))
+        self.assertEqual(b.zoom_button["text"], "Zoom to clip")
+        first, far = b.frame_x(-123), b.frame_x(20000)
+        self.event("<ButtonPress-1>", first, b.scrub_y)
+        self.event("<B1-Motion>", far, b.scrub_y)
+        self.event("<ButtonRelease-1>", far, b.scrub_y)
+        self.assertEqual(self.scrubs, [(-123, "begin"), (20000, "drag"), (20000, "commit")])
+        self.assertEqual(self.trims, [])
+        self.assertEqual((b.start, b.end), (12640, 13180))
+        b.zoom_button.invoke()
+        self.assertEqual((b.view_first, b.view_last), (11200, 13720))
+
+    def test_zero_length_at_source_edge_can_be_reopened_by_either_handle(self):
+        b = self.bar
+        for boundary in (b.first, b.last):
+            b.set_range(-123, 20000, 13000, boundary, boundary)
+            if not b.full_game:
+                b.zoom_button.invoke()
+            for part in ("start", "end"):
+                self.assertEqual(b._part_at(*b.handle_point(part)), part)
+            moving, direction = ("end", 12) if boundary == b.first else ("start", -12)
+            self.drag(moving, direction)
+            self.assertGreater(b.end, b.start)
+            self.assertEqual(self.trims[-1][0::2], (moving, "commit"))
+        self.assertEqual(self.scrubs, [])
+
+    def test_a_clip_far_before_the_mark_keeps_a_local_lens_until_scrubbed_outside(self):
+        b = self.bar
+        b.set_range(-123, 20000, 13000, 150, 185, preload_start=-123)
+        b.set_position(150)
+        self.assertEqual((b.view_first, b.view_last), (-123, 905))
+        b._jump("End", whole_game=True)
+        self.assertTrue(b.full_game)
+        self.assertEqual(b.frame, b.view_last)
+        self.assertEqual(b.itemcget("playhead", "state"), "normal")
+        b.zoom_button.invoke()
+        self.assertEqual(b.frame, 20000)
+        self.assertEqual(b.itemcget("playhead", "state"), "hidden")
+        self.assertEqual(b.itemcget("playhead_pin", "state"), "normal")
+        tip_x, _, back_x, _, _, _ = b.coords("playhead_pin")
+        self.assertGreater(tip_x, back_x)
+
+    def test_dragging_across_other_edge_clamps_without_swapping_handles(self):
+        b = self.bar
+        end = b.end
+        self.drag("start", b.winfo_width())
+        self.assertEqual((b.start, b.end), (end, end))
+        self.assertEqual(self.trims, [("start", 12640, "begin"), ("start", end, "drag"),
+                                      ("start", end, "commit")])
+        self.drag("end", 20)
+        self.assertGreater(b.end, end)
+
+    def test_focused_trim_stays_visible_and_does_not_move_the_handle_on_release(self):
+        b = self.bar
+        first, last = b.view_first, b.view_last
+        x, y = b.handle_point("end")
+        outside = b.winfo_width() + 300
+        self.event("<ButtonPress-1>", x, y)
+        self.event("<B1-Motion>", outside, y)
+        self.assertEqual(self.trims[-1], ("end", last, "drag"))
+        self.assertEqual(b.itemcget("playhead", "state"), "normal")
+        grip = b.coords(b.find_withtag("end_handle")[0])
+        self.event("<ButtonRelease-1>", outside, y)
+        self.assertEqual((b.view_first, b.view_last, b.end), (first, last, last))
+        self.assertEqual(grip, b.coords(b.find_withtag("end_handle")[0]))
+
+    def test_keyboard_and_context_marks_use_exact_frames(self):
+        b = self.bar
+        b.target = "start"
+        self.assertEqual(b._nudge(1), "break")
+        self.assertEqual(b.start, 12641)
+        b._nudge(60)
+        self.assertEqual(b.start, 12701)
+        b.menu_frame = 16000
+        b.menu.invoke("Set start here")
+        self.assertEqual((b.start, b.end), (16000, 16000))
+        b.target = "playhead"
+        b._jump("End", whole_game=True)
+        self.assertEqual(b.frame, 20000)
+        b._jump("Home")
+        self.assertEqual(b.frame, 16000)
+
+    def test_cancel_or_switch_mid_drag_never_saves_the_draft(self):
+        b = self.bar
+        x, y = b.handle_point("end")
+        self.event("<ButtonPress-1>", x, y)
+        self.event("<B1-Motion>", x + 30, y)
+        b.cancel_drag(notify=True)
+        self.assertEqual(self.trims[-1], ("end", 13180, "cancel"))
+        self.assertEqual(b.end, 13180)
+        self.event("<ButtonPress-1>", x, y)
+        self.event("<B1-Motion>", x + 30, y)
+        b.set_range(-123, 15000, 5000, 4600, 5100)
+        self.event("<ButtonRelease-1>", x + 30, y)
+        self.assertFalse(any(log[-1] == "commit" for log in self.trims))
+        self.assertEqual((b.start, b.end), (4600, 5100))
+
+    def test_one_frame_recording_and_empty_state(self):
+        b = self.bar
+        b.set_range(48, 48, 99, -123, 1000)
+        self.assertEqual((b.marker, b.start, b.end), (48, 48, 48))
+        for x in (-1, 50, 999):
+            self.assertEqual(b.frame_at(x), 48)
+        for edge in ("start", "end"):
+            self.assertEqual(b._part_at(*b.handle_point(edge)), edge)
+        self.assertTrue(b.zoom_button.instate(["disabled"]))
+        b.clear()
+        self.assertFalse(b.tk.getboolean(b.cget("takefocus")))
+        self.event("<ButtonPress-1>", 80, b.scrub_y)
+        self.event("<ButtonRelease-1>", 80, b.scrub_y)
+        self.assertFalse(self.trims or self.scrubs)
