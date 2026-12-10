@@ -223,6 +223,30 @@ extern "C" bool aurora_training_paused_draw(bool changed, bool scanning) {
 extern "C" bool aurora_training_audio_muted() {
   return training_muted.load(std::memory_order_relaxed);
 }
+#elif defined(SDL_PLATFORM_MACOS)
+static bool training_bind_surface(SDL_Window*) {
+  if (!aurora::training_frame::offscreen() || !std::getenv("MELEE_LAB_SURFACE")) return true;
+  return aurora::training_frame::shared_buffer() != nullptr;
+}
+static void training_release_surface() { aurora::training_frame::hide(); }
+extern "C" void aurora_training_hide() { aurora::training_frame::hide(); }
+extern "C" void aurora_training_set_parked(bool parked, bool) {
+  if (parked) aurora_training_hide();
+}
+extern "C" bool aurora_training_wait_for_command() { SDL_Delay(10); return false; }
+extern "C" void aurora_training_present(bool ready, bool audible) {
+  aurora::training_frame::ready.store(ready);
+  aurora::training_frame::muted.store(!audible);
+}
+extern "C" bool aurora_training_paused_draw(bool changed, bool) {
+  using namespace aurora::training_frame;
+  if (!shared_buffer()) return true;
+  if (changed) invalidate();
+  return published.load() != generation.load();
+}
+extern "C" bool aurora_training_audio_muted() {
+  return aurora::training_frame::offscreen() && aurora::training_frame::muted.load();
+}
 #else
 static bool training_bind_surface(SDL_Window*) { return true; }
 static void training_release_surface() {}
@@ -232,4 +256,13 @@ extern "C" bool aurora_training_wait_for_command() { SDL_Delay(30); return false
 extern "C" void aurora_training_present(bool, bool) {}
 extern "C" bool aurora_training_paused_draw(bool, bool) { return true; }
 extern "C" bool aurora_training_audio_muted() { return false; }
+#endif
+
+#if defined(__APPLE__)
+extern "C" void aurora_training_mark_draw(int frame, bool paused) {
+#ifdef SDL_PLATFORM_MACOS
+  aurora::training_frame::drawn_frame = frame;
+  aurora::training_frame::paused = paused;
+#endif
+}
 #endif

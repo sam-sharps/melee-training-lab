@@ -51,6 +51,20 @@ class TimelineTests(unittest.TestCase):
         self.bar.set_range(-123, 20000, 13000, 12640, 13180, preload_start=11200)
         self.pump()
 
+    def test_full_replay_uses_elapsed_time_and_clicks_the_exact_saved_frame(self):
+        b = self.bar
+        b.set_range(-123, 28800, -123, -123, 28800, review=True, moments=[3271])
+        self.pump()
+        labels = [b.itemcget(item, "text") for item in b.find_all() if b.type(item) == "text"]
+        self.assertIn("Start 0:00", labels)
+        self.assertIn("End 8:02", labels)
+        self.assertNotIn("Mark", labels)
+        x, y = round(b.frame_x(3271)) + 2, b.scrub_y - 7
+        self.assertNotEqual(b.frame_at(x), 3271)
+        b.event_generate("<ButtonPress-1>", x=x, y=y)
+        b.event_generate("<ButtonRelease-1>", x=x, y=y)
+        self.assertEqual(self.scrubs[-1], (3271, "commit"))
+
     def pump(self):
         # Legacy Aqua Tk continuously offers paint events for transparent
         # windows. Dispatch a bounded turn of the native event loop.

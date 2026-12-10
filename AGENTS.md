@@ -17,3 +17,19 @@ python release/package_windows.py --engine engine-src/build/melee.exe --licenses
 Before staging a release, run `python release/check_source.py` to check tracked files for disc images, personal data, unexpected binaries and the retail artwork formerly stored in source arrays. Use `python -m unittest discover -s tests` for the replay and desktop tests. Run the installer on a fresh Windows system and select a matching user-supplied ISO to exercise the native game.
 
 Attach `MeleeTrainingLab-Setup.exe` to the GitHub release. Copy the SHA-256 line from `dist/MeleeTrainingLab-Setup.exe.sha256` into the release notes so players can verify their download.
+
+## Build the macOS app
+
+On Apple Silicon, install the Xcode Command Line Tools and the Homebrew packages `gcc`, `cmake`, `ninja`, `pkg-config` and `libusb`. Use a native arm64 Python 3.13 with Tk. Verify that `python3.13 -m tkinter` opens a window.
+
+```sh
+./engine-src/build-macos.sh
+python3.13 -m venv .venv
+.venv/bin/python -m pip install PyInstaller==6.22.3 Pillow==13.0.0
+.venv/bin/python -m PyInstaller --noconfirm release/macos.spec
+open "dist/Melee Training Lab.app"
+```
+
+The bundle includes the engine, Tk, Pillow and their runtime libraries. On first launch, choose a retail US 1.02 ISO. To sign with a Developer ID, append `-- --identity "Developer ID Application: …"` to the PyInstaller command. If that identity lives in a dedicated signing keychain, also pass `--keychain /path/to/keychain-db`. The packager signs the finished app and verifies its signature. The app declares the minimum macOS version required by its bundled binaries. To archive it, run `ditto -c -k --keepParent "dist/Melee Training Lab.app" dist/MeleeTrainingLab-macOS-arm64.zip`.
+
+For a smoke test, open an unmarked singles replay from Finder or **Library → Open replay…**, seek well into the match, and take over a fighter. Then mark a second frame, reopen it from the library and confirm its retry point. Run the shared tests with `.venv/bin/python -m unittest discover -s tests`.

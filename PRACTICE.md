@@ -2,6 +2,12 @@
 
 Open Melee Training Lab and pick a situation by character matchup and stage. The library remembers your last selection. For first-time setup, see the [README](README.md).
 
+## Open a full replay
+
+Choose **Open replay…** in the library, press **⌘O** on Mac or **Ctrl+O** on Windows, and select a two-player singles `.slp` file. On Mac you can also use Finder’s **Open With → Melee Training Lab**. The whole match opens on the timeline, including games where neither player pressed a bookmark button.
+
+Scrub to any frame and press **Play**. Both fighters follow the replay until you give the selected fighter an input. You can switch fighters, step through frames or retry right there. If you find a spot you want to keep, click **Mark moment**. It adds a situation with that frame as its bookmark. Opened matches are available under **Opened replays** in the library.
+
 ## Mark a situation in a match
 
 Press **D-pad ↓** once while playing a match in Slippi. When the trainer scans that replay, the press becomes a bookmark. To change the shortcut, open **Library → Bookmark buttons…**, pick one to three presses, and choose **Save and scan**. Press them in order within one second. Repeated buttons need separate taps. The final press marks the frame. For example, choose **D-pad Down** three times for a triple tap. This setting applies to matches in all your replay folders. In the trainer itself, **D-pad ↓** retries the open situation.
@@ -16,7 +22,7 @@ Pause or step to a frame and click **Set start here** below the timeline to make
 
 To take over in the middle of a move, pause, select **Play Marth** (or your fighter), then open **Replay inputs** below the game and uncheck that fighter. Resume or advance one frame. From the next frame, your fighter uses your controller, including neutral, while the other fighter keeps following their recording. You can turn either recording off independently. An unchecked fighter you aren’t controlling receives neutral inputs. Check a fighter again to resume their recorded inputs. **Save as new variation…** keeps a separate recording of the inputs you played.
 
-The timeline uses the bookmarked frame as zero. Adjust playback speed with the rate menu beside Play. **Retry** and **D-pad ↓** return to the retry point and keep each fighter’s **Replay inputs** setting. With **Play Marth** selected and Marth’s recording unchecked, you control him from the first frame after that point. The timeline, fighter selection, transport and recording tools all operate on the same game.
+In a marked situation the timeline uses the bookmarked frame as zero. A full replay uses match time. Adjust playback speed with the rate menu beside Play. **Retry** and **D-pad ↓** return to the retry point and keep each fighter’s **Replay inputs** setting. With **Play Marth** selected and Marth’s recording unchecked, you control him from the first frame after that point. The timeline, fighter selection, transport and recording tools all operate on the same game.
 
 The right sidebar holds **Situations**, **Practice tools**, and the **Frame inputs** editor. Switch panels while the game stays in place. Drag the divider to adjust the sidebar width. In **Situations**, type notes below the library. Notes save automatically. A bookmark uses the first line of its notes as its name until you give it a name of its own.
 
@@ -40,7 +46,7 @@ Manage the locations searched for SLP files under **Library → Replay folders�
 
 Original keeps the inputs from the match. Its clip bounds save as soon as you trim them. When you play or edit inputs on Original, use **Save as new variation…** to name and keep that take. You can also use it on an untouched recording to start a separate variation.
 
-On a saved variation, **Save changes** keeps your edits under the same name. **Save as new variation…** keeps a separate take. **Retry** discards unsaved input edits and returns to the clip start using the last saved recording. Saved recordings can include play past the original clip end. Choose the other fighter and save as a new variation to keep a separate response. When you return to its parent, playback uses the parent’s own inputs at the remembered playhead. If you switch situations halfway through an unsaved attempt, it resumes when you return. Variations share one running game. When you switch, the trainer restores the saved playhead or runs forward from the latest frame where both recordings still agree. It also saves each variation’s game state on disk for the next time you open it.
+On a saved variation, **Save changes** keeps your edits under the same name. **Save as new variation…** keeps a separate take. **Retry** discards unsaved input edits and returns to the clip start using the last saved recording. Saved recordings can include play past the original clip end. Choose the other fighter and save as a new variation to keep a separate response. When you return to its parent, playback uses the parent’s own inputs at the remembered playhead. If you switch situations halfway through an unsaved attempt, it resumes when you return. Variations share one running game. When you switch, the trainer restores the saved playhead or runs forward from the latest frame where both recordings still agree. Both platforms save the recordings and playheads. Windows also saves native game states on disk. On macOS the engine rebuilds the state from the recording after you close the app.
 
 Use **Variation** above the game to select the original, an alternative or a response. Indentation shows which recording a response came from. You can also search by name or use the **Saved variations** library filter.
 
@@ -60,4 +66,4 @@ The picker uses saved recordings. Save your input edits first to make them avail
 
 The default reconstruction uses the recorded controls, setup, RNG and stage events. Source assistance also applies recorded position, facing and damage before a simulation step when available. The lab shows the number of corrected fighter-frames, remaining measured differences and the result immediately before takeover. Turn off the correction setting to measure input-only reconstruction. Older replay versions can lack some measurements. A matching sample covers the measured fields only.
 
-D-pad marks from original replay files remain intact. The local library database, saved situations, recording slots, prepared matches and recent native session diagnostics are under **%LOCALAPPDATA%\MeleeTrainingLab**. Saved playheads and attempt histories are stored under its **workspace** subfolder.
+D-pad marks from original replay files remain intact. The local library database, saved situations, recording slots, prepared matches and recent native session diagnostics are under **%LOCALAPPDATA%\MeleeTrainingLab** on Windows and **~/Library/Application Support/MeleeTrainingLab** on macOS. Saved playheads and attempt histories are stored under its **workspace** subfolder.

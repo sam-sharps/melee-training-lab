@@ -4,7 +4,6 @@ import argparse
 from collections import OrderedDict
 import hashlib
 import json
-import os
 from operator import itemgetter
 from pathlib import Path
 import struct
@@ -14,7 +13,7 @@ import uuid
 import zlib
 
 from embedded_game import game_view_size
-from engine_session import Engine, read_json
+from engine_session import Engine, native_display_supported, read_json
 from scrub_frames import MATCH_ENDED, ScrubFrames, sample_ranges
 from session import TIMELINE_CACHE_VERSION
 
@@ -164,18 +163,11 @@ class PosterCache:
         self.session = session
         self.root = Path(session.data) / "preview"
         self.build = None
-        exe = Path(
-            os.environ.get(
-                "MELEE_LAB_ENGINE", Path(__file__).parent / "runtime/melee.exe"
-            )
-        )
+        exe, disc = Engine.runtime()
         manifest = read_json(exe.parent / "training-build.json", {})
         if manifest and manifest.get("engine_sha256") and manifest.get("disc_sha256"):
             self.build = (manifest["engine_sha256"], manifest["disc_sha256"])
         else:
-            disc = Path(
-                os.environ.get("MELEE_LAB_DISC", exe.parent / "resources/game.iso")
-            )
             self.build = (_fingerprint(exe), _fingerprint(disc))
         self.busy = reserve_game
         self.after = 0.0
@@ -255,7 +247,7 @@ class PosterCache:
         return frames
 
     def request_scrub(self, source, batches):
-        if os.name != "nt" or self.closed.is_set():
+        if not native_display_supported() or self.closed.is_set():
             return
         with self.scrub_lock:
             if self.scrub_pending and self.scrub_pending[:2] == (source, batches):

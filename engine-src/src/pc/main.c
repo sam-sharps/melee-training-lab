@@ -527,6 +527,11 @@ MELEE_EXPORT int main(int argc, char* argv[]) {
     if (getenv("MELEE_LAB_EMBEDDED")) {
         config.startFullscreen = false;
         config.pauseOnFocusLost = false;
+#ifdef SDL_PLATFORM_MACOS
+        /* The Tk viewport scales this offscreen game picture to the available space. */
+        config.windowWidth = 640;
+        config.windowHeight = 480;
+#endif
     }
 
     const AuroraInfo info = aurora_initialize(argc, argv, &config);

@@ -259,8 +259,15 @@ void pc_frame_boundary(void) {
         timing_debug = getenv("MELEE_NET_DEBUG") != NULL;
     if (s_in_frame) {
         u64 started = (timing_debug || flight) ? SDL_GetTicksNS() : 0;
-        aurora_end_frame();
+#if defined(__APPLE__)
+        /* The host copies this draw, including a single-frame step, before
+         * submitting it to the GPU. Supply its ready state with that draw. */
         aurora_training_present(pc_lab_frame_ready(), pc_lab_audio_ready());
+#endif
+        aurora_end_frame();
+#if !defined(__APPLE__)
+        aurora_training_present(pc_lab_frame_ready(), pc_lab_audio_ready());
+#endif
         if (flight) flight_frame.end_queue_ns = SDL_GetTicksNS() - started;
         if (timing_debug) {
             u64 elapsed = SDL_GetTicksNS() - started;

@@ -48,6 +48,7 @@ extern "C" void Android_UnlockActivityMutex(void);
 #include "time_internal.hpp"
 #include "dolphin/vi/vi_internal.hpp"
 
+#include "training_shared_frame.hpp"
 #include "training_surface.inc"
 
 namespace aurora::window {
@@ -439,7 +440,7 @@ const AuroraEvent* poll_events(AuroraEventTiming* timing) {
 }
 
 bool create_window(AuroraBackend backend) {
-  SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
+  SDL_WindowFlags flags = training_frame::offscreen() ? 0 : SDL_WINDOW_HIGH_PIXEL_DENSITY;
 #ifdef __EMSCRIPTEN__
   // Browser launchers choose a render budget in physical pixels. Applying
   // phone DPR again multiplies attachment memory and fill cost by DPR squared.
@@ -533,7 +534,7 @@ void destroy_window() {
 }
 
 void show_window() {
-  if (g_window != nullptr) {
+  if (g_window != nullptr && !training_frame::offscreen()) {
     TRY_WARN(SDL_ShowWindow(g_window), "Failed to show window: {}", SDL_GetError());
   }
 }
@@ -647,6 +648,7 @@ SDL_Window* get_sdl_window() { return g_window; }
 SDL_Renderer* get_sdl_renderer() { return g_renderer; }
 
 bool is_paused() noexcept {
+  if (training_frame::offscreen()) return false;
   if (!is_presentable()) {
     return true;
   }
@@ -663,6 +665,7 @@ bool is_paused() noexcept {
 }
 
 bool is_presentable() noexcept {
+  if (training_frame::offscreen()) return g_window != nullptr;
   if (g_window == nullptr || g_backgrounded.load(std::memory_order_acquire) ||
       !g_surfaceReady.load(std::memory_order_acquire)) {
     return false;

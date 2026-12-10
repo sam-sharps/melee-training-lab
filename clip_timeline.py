@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 import tkinter as tk
 from tkinter import font, ttk
+from preview_settings import elapsed_time
 
 
 PAPER = "#f4f6f6"
@@ -31,6 +32,7 @@ class _Drag:
     x: int
     original: int
     value: int
+    snapped: int | None = None
 
 
 class ClipTimeline(tk.Canvas):
@@ -46,6 +48,8 @@ class ClipTimeline(tk.Canvas):
                          width=160, takefocus=False)
         self.on_scrub, self.on_trim = on_scrub, on_trim
         self.enabled = self.full_game = False
+        self.review = False
+        self.moments = ()
         self.first = self.last = self.marker = self.start = self.end = self.frame = 0
         self.preload_start = self.view_first = self.view_last = 0
         self.drag = None
@@ -90,15 +94,18 @@ class ClipTimeline(tk.Canvas):
         self.bind("<MouseWheel>", self._wheel)
         self.bind("<Shift-F10>", self._keyboard_menu)
 
-    def set_range(self, first, last, marker, start, end, *, preload_start=None):
+    def set_range(self, first, last, marker, start, end, *, preload_start=None, review=False, moments=()):
         first, last = int(first), max(int(first), int(last))
         marker = _clamp(int(marker), first, last)
         start = _clamp(int(start), first, last)
         end = _clamp(int(end), start, last)
         preload = _clamp(start - 3 * FPS if preload_start is None else int(preload_start), first, start)
-        if (self.enabled and (first, last, marker, start, end, preload) ==
-                (self.first, self.last, self.marker, self.start, self.end, self.preload_start)):
+        moments = tuple(moments) if review else ()
+        if (self.enabled and (first, last, marker, start, end, preload, review, moments) ==
+                (self.first, self.last, self.marker, self.start, self.end, self.preload_start,
+                 self.review, self.moments)):
             return
+        self.review, self.moments = review, moments
         if not self.enabled or (first, last, marker) != (self.first, self.last, self.marker):
             self.drag = None
             self.full_game = False
@@ -204,7 +211,13 @@ class ClipTimeline(tk.Canvas):
         part = self.target = self._part_at(event.x, event.y)
         original = self._value(part)
         value = self.frame_at(event.x) if part == "playhead" else original
-        self.drag = _Drag(part, event.x, original, value)
+        snapped = None
+        if part == "playhead" and self.review and event.y < self.scrub_y:
+            nearby = [(abs(event.x - self.frame_x(frame)), frame) for frame in self.moments
+                      if self.view_first <= frame <= self.view_last]
+            if nearby and min(nearby)[0] <= 5:
+                snapped = value = min(nearby)[1]
+        self.drag = _Drag(part, event.x, original, value, snapped)
         self._paint()
         self._notify(part, value, "begin")
         return "break"
@@ -212,7 +225,7 @@ class ClipTimeline(tk.Canvas):
     def _drag_value(self, x):
         drag = self.drag
         if drag.part == "playhead":
-            return self.frame_at(x)
+            return drag.snapped if x == drag.x and drag.snapped is not None else self.frame_at(x)
         # Keep the frame under the tip. The mouse can grab anywhere on the grip.
         left, right = self._axis()
         delta = round((x - drag.x) * (self.view_last - self.view_first) / (right - left))
@@ -322,7 +335,11 @@ class ClipTimeline(tk.Canvas):
                               fill="#e5ecec", outline="#c5d2d3")
         self.create_rectangle(a, self.trim_top, b, self.trim_bottom,
                               fill="#91d4c9", outline=TEAL, tags="clip")
-        if self.view_first <= self.marker <= self.view_last:
+        for frame in self.moments:
+            if self.view_first <= frame <= self.view_last:
+                x = self.frame_x(frame)
+                self.create_polygon(x-4, y-9, x+4, y-9, x, y-3, fill=MARK, outline=MARK)
+        if not self.review and self.view_first <= self.marker <= self.view_last:
             x = self.frame_x(self.marker)
             self.create_line(x, 1, x, self.trim_bottom, fill=MARK, dash=(2, 2), tags="marker")
             anchor = "ne" if x + self.label_font.measure("Mark") + 5 > right else "nw"
@@ -339,8 +356,9 @@ class ClipTimeline(tk.Canvas):
             self.create_line(outer - side * self.grip / 2, top + 4,
                              outer - side * self.grip / 2, bottom - 4,
                              fill="white", tags=edge + "_handle")
-        start_label = f"Start {_offset(start - self.marker)}"
-        end_label = f"End {_offset(end - self.marker)}"
+        timing = elapsed_time if self.review else _offset
+        start_label = f"Start {timing(start - self.marker)}"
+        end_label = f"End {timing(end - self.marker)}"
         start_w, end_w = (self.label_font.measure(t) for t in (start_label, end_label))
         if right - left >= start_w + end_w + 4:
             a_label = _clamp(a - start_w / 2, left, right - start_w - end_w - 4)

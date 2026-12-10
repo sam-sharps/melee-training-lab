@@ -1,6 +1,7 @@
-"""Host one native training renderer inside a Windows control without stealing focus."""
+"""Host a native training renderer inside the desktop trainer."""
 
 import ctypes
+import sys
 from ctypes import wintypes
 
 
@@ -9,12 +10,12 @@ def game_view_size(width, height):
     return max(1, min(width, height * 4 // 3)), max(1, min(height, width * 3 // 4))
 
 
-class NativeViewport:
+class WindowsViewport:
     """Manage a native renderer's hidden parking window and its SDL child."""
 
     def __init__(self, pid, parent):
         self.pid = pid
-        self.parent = parent
+        self.parent = parent.winfo_id()
         self.handle = self.renderer = None
         self.fitted = None
         self.windows = ctypes.WinDLL("user32", use_last_error=True)
@@ -153,8 +154,8 @@ class NativeViewport:
         if parent_sized and child_sized:
             self.fitted = (width, height)
 
-    def show(self):
-        # The renderer releases this request at a complete presentation boundary.
+    def show(self, frame=None):
+        # The Windows renderer releases this request at a complete presentation boundary.
         if (
             self._ours(self.handle)
             and self.windows.GetParent(self.handle) == self.parent
@@ -354,3 +355,9 @@ class NativeViewport:
             g.DeleteObject(bitmap)
             g.DeleteDC(memory)
             w.ReleaseDC(None, display)
+
+
+if sys.platform == "darwin":
+    from mac_viewport import MacViewport as NativeViewport
+else:
+    NativeViewport = WindowsViewport

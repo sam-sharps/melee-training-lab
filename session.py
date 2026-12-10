@@ -21,7 +21,7 @@ from slippi_setup import discover_slippi
 from audit_status import AuditStatus
 from drills import Feedback, PRESETS
 from frame_inputs import BUTTONS, PAD_BUTTONS, validated_pad
-from engine_session import Engine, read_json, write_json
+from engine_session import Engine, native_display_supported, profile_directory, read_json, write_json
 from game_states import state_directory
 from fighter_recordings import RecordingTape, write_pair
 from situation_workspace import SituationWorkspace, source_version
@@ -30,6 +30,7 @@ from preview_settings import (
     PREVIEW_SPEEDS,
     clip_offsets,
     clip_timing,
+    elapsed_time,
     load_preview_preferences,
     preview_frames,
 )
@@ -191,12 +192,7 @@ class FighterReference:
 
 class LabSession:
     def __init__(self, data_dir=None, *, scan=True):
-        self.data = Path(
-            data_dir
-            or os.environ.get("MELEE_LAB_DATA")
-            or Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local" / "share"))
-            / "MeleeTrainingLab"
-        )
+        self.data = Path(data_dir) if data_dir is not None else profile_directory()
         self.data.mkdir(parents=True, exist_ok=True)
         self.db = self.data / "library.sqlite3"
         self.audit = AuditStatus()
@@ -442,6 +438,45 @@ class LabSession:
     def store_rows(self):
         write_json(self.data / "situations.json", self.personal)
 
+    def open_replay(self, path):
+        asset, setup = slp.import_replay(path, self.data / "authored")
+        identity = "replay-" + asset
+        if identity not in self.personal:
+            player, opponent = setup["players"]
+            first, last = setup["first_frame"], setup["last_frame"]
+            row = dict(id=identity, kind="replay", asset=asset, title=Path(path).stem,
+                       player=player["character"], opponent=opponent["character"],
+                       stage=setup["stage"], stage_id=setup["stage_id"], date=setup.get("date") or now(),
+                       port=player["port"], opponent_port=opponent["port"],
+                       occupied_ports=[player["port"], opponent["port"]], first_frame=first,
+                       last_frame=last, marker=first, notes="",
+                       practice_settings={"lead_seconds": 0, "takeover_offset": 0,
+                                          "end_offset": (last - first) / 60})
+            personal = {**self.personal, identity: row}
+            write_json(self.data / "situations.json", personal)
+            self.personal = personal
+        return identity
+
+    def mark_moment(self, identity, frame):
+        source = self.personal.get(identity)
+        if not source or source["kind"] != "replay" or identity != self.selected_id:
+            raise ValueError("Choose a frame in the open replay.")
+        if type(frame) is not int or not source["first_frame"] <= frame <= source["last_frame"]:
+            raise ValueError("Choose a frame inside the replay.")
+        mark_id = f"moment-{source['asset']}-{frame}"
+        if mark_id not in self.personal:
+            when = elapsed_time(frame - source["first_frame"], precise=True)
+            title = f"{source['player']} vs. {source['opponent']} · {when}"
+            # A mark starts its own variation family on the original inputs.
+            # Sharing the immutable tape also preserves it when the replay row is removed.
+            row = self.copy_situation(source, id=mark_id, kind="custom", title=title, notes="",
+                                      marker=frame, replay_id=identity, date=now())
+            del row["practice_settings"]
+            personal = {**self.personal, mark_id: row}
+            write_json(self.data / "situations.json", personal)
+            self.personal = personal
+        return self.personal[mark_id]
+
     def accept_scan(self, result, *, provisional=False):
         rows = {}
         for mark in result["markers"]:
@@ -630,7 +665,7 @@ class LabSession:
                 cache = self.poster_cache
                 candidates = [*rows, *self.personal.values()]
                 self.awaiting_poster_cache = cache is None
-            if cache and os.name == "nt" and not cancel.is_set():
+            if cache and native_display_supported() and not cancel.is_set():
                 cache.fill(candidates, cancel)
                 if not cancel.is_set():
                     cache.fill_scrub(candidates, cancel)
@@ -707,7 +742,12 @@ class LabSession:
         if frame is None:
             if not (row.get("asset") or row.get("path")):
                 return self.playback_bounds(row)[0]
-            return self.preview_range(row)[1]
+            _, cue, end = self.preview_range(row)
+            # A full Slippi game usually begins on a black transition.
+            # Open on the first playable frame while retaining pre-game frames for scrubbing.
+            if row.get("kind") == "replay" and cue == row["first_frame"] and cue < 0 <= end:
+                return 0
+            return cue
         return min(row["last_frame"], max(row["first_frame"], int(frame)))
 
     @staticmethod
@@ -815,8 +855,7 @@ class LabSession:
             )
         if row.get("drill") and not row.get("asset") and not row.get("path"):
             advanced_drills.prepare(row["drill"], setup, self.slots_dir(row))
-        if len(setup["players"]) != 2 or setup.get("teams"):
-            raise ValueError("Native takeover currently supports two-fighter matches.")
+        slp.require_two_fighters(setup)
         return directory, setup
 
     def request_restore(self, verb, frame=None):
@@ -1161,6 +1200,9 @@ class LabSession:
                 matrix = None
             return dict(
                 situations=list(rows.values()),
+                marked_frames=sorted({r["marker"] for r in self.personal.values()
+                                      if r.get("replay_id") == row["id"] and r["kind"] == "custom"})
+                              if row.get("kind") == "replay" else [],
                 library_folders=[{"id": key, "name": name} for key, name in
                                  sorted(self.library_layout["folders"].items(), key=lambda p: p[1].casefold())],
                 versions=family,
@@ -2629,7 +2671,7 @@ class LabSession:
 
     def remove_saved(self, identity, *, expected_kind=None):
         removed = self.personal.get(identity)
-        if not removed or removed.get("kind") not in ("version", "custom"):
+        if not removed or removed.get("kind") not in ("version", "custom", "replay"):
             raise ValueError("Only saved situations and variations can be deleted.")
         if expected_kind and (removed["kind"] != expected_kind or self.selected_id != identity):
             raise ValueError("The selected recording changed. Choose it again before deleting.")
@@ -2741,6 +2783,11 @@ class LabSession:
             if action == "scan":
                 self.edit_replay_folders(params)
                 self.scan_async()
+            elif action == "open_replay":
+                return self.command("select", id=self.open_replay(params["path"]))
+            elif action == "mark_moment":
+                mark = self.mark_moment(params["id"], params["frame"])
+                return dict(self.snapshot(), marked_moment={"id": mark["id"], "title": mark["title"]})
             elif action == "select":
                 target = self.all_rows().get(params["id"])
                 if not target:

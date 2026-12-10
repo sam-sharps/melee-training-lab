@@ -6,6 +6,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
+from engine_session import Engine
 from preview_posters import PosterCache, _write_png
 from scrub_frames import MATCH_ENDED, sample_ranges
 
@@ -101,7 +102,7 @@ class ScrubFrameTests(unittest.TestCase):
             return 2
         engine.command.side_effect = command
         rows = [self.row, dict(self.row, id="second", marker=850)]
-        with patch("preview_posters.Engine", return_value=engine) as launch:
+        with patch("preview_posters.Engine", wraps=Engine, return_value=engine) as launch:
             count, expected = self.cache.fill_scrub(rows, threading.Event())
             self.assertGreater(count, 100)
             self.assertEqual(count, expected)
@@ -195,7 +196,7 @@ class ScrubFrameTests(unittest.TestCase):
         second = self.cache.scrub_frames(self.row, {"resync": False})
         self.cache.scrub_thread = Mock()
         self.cache.set_busy(True)
-        with patch("preview_posters.os.name", "nt"):
+        with patch("preview_posters.native_display_supported", return_value=True):
             self.cache.request_scrub(first, ((2, 4),))
             active = self.cache.scrub_pending[2]
             self.cache.request_scrub(first, ((2, 4),))

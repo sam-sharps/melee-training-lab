@@ -3373,6 +3373,7 @@ extern "C" bool pc_menu_event(const SDL_Event* event) {
     return false;
 }
 extern "C" void pc_menu_update(void) {
+    if (embedded_training_controls()) return;
     port_menu.native_actions();
     port_menu.update_chrome();
     port_menu.update_quality();

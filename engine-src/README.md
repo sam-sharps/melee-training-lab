@@ -20,6 +20,10 @@ From PowerShell in this directory, run:
 
 The build downloads the dependencies declared in CMake. With an existing CMake FetchContent source cache, pass `-DependencyCache path\to\_deps`. Set `-ToolchainBin` for a non-default MSYS2 location or `-Python` for a specific Python executable. The build writes `build\melee.exe` and associated runtime libraries. The desktop release adds its remaining DLL dependencies and the notices from `licenses`.
 
+## Build on macOS
+
+On an Apple Silicon Mac, install the Xcode Command Line Tools and Homebrew’s `gcc`, `cmake`, `ninja`, `pkg-config` and `libusb` packages. Run `./build-macos.sh` from this directory. The executable is `build/macos/melee`. The desktop trainer launches it with the user's verified ISO and displays its Metal output in the app.
+
 ## Source
 
 The native port originates from [999sian/melee-pc at 0fb0af3](https://github.com/999sian/melee-pc/tree/0fb0af3304d3469308b5574369a6ec86f145632f). It incorporates the existing Stage Builder native adaptation and the Training Lab simulation hooks. This training build mounts a retail disc directly, uses the desktop app’s menus, and uses the original stage configuration for retail play. The upstream decompilation and Aurora revisions are in `src/UPSTREAM_COMMIT` and `extern/aurora/UPSTREAM_COMMIT`. Upstream distinguishes the decompiled game from the port code in its [licensing notice](licenses/LICENSE.md).

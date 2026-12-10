@@ -10,4 +10,6 @@ https://github.com/user-attachments/assets/48c147fa-93fe-4e29-b1a1-d026f0b6528c
 
 To try it on Windows, run **MeleeTrainingLab-Setup.exe** and point it at your unmodified **US 1.02 Melee ISO**. It finds your Slippi replay folder automatically. You can add others under **Library → Replay folders…**.
 
+In the development build on Windows and Apple Silicon Macs, I can also open a whole replay, scrub to the spot I want, and play either side. I only mark the moment if I want to come back to it. [Build the macOS app](AGENTS.md#build-the-macos-app).
+
 [Download for Windows](https://github.com/sam-sharps/melee-training-lab/releases)

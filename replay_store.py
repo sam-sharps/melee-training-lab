@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import sqlite3
 import struct
+import tempfile
 import unicodedata
 import zlib
 from datetime import datetime
@@ -467,12 +468,14 @@ def _atomic_write(path, content):
         temp.unlink(missing_ok=True)
 
 
-def export_timeline(path, directory):
+def export_timeline(path, directory, *, expected_digest=None):
     """Prepare full-match native inputs and post-frame evidence; never crop to a marker."""
     import io
     path, dest = Path(path), Path(directory)
     setup, payload = _inspect(path, export=True)
     data, sizes, pre, post, seeds, info_block, stage_events = payload
+    if expected_digest is not None and hashlib.sha256(data).hexdigest() != expected_digest:
+        raise ReplayError("The replay changed while opening. Try again once it has finished saving.")
     first, last = setup["first_frame"], setup["last_frame"]
     count = last - first + 1
     if count > sum(map(len, pre)):
@@ -545,6 +548,36 @@ def export_timeline(path, directory):
     else:
         seed_file.unlink(missing_ok=True)
     return setup
+
+
+def require_two_fighters(setup):
+    if len(setup["players"]) != 2 or setup.get("teams"):
+        raise ReplayError("Native takeover currently supports two-fighter matches.")
+
+
+def import_replay(path, asset_root):
+    """Store one complete source tape for the replay, its moments and future visits."""
+    path, asset_root = Path(path), Path(asset_root)
+    if path.suffix.lower() != ".slp":
+        raise ReplayError("Choose a Slippi replay (.slp).")
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    asset = digest[:32]
+    dest = asset_root / asset
+    setup_file = dest / "setup.json"
+    if not setup_file.is_file():
+        asset_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=asset_root) as staging:
+            tape = Path(staging) / "tape"
+            setup = export_timeline(path, tape, expected_digest=digest)
+            require_two_fighters(setup)
+            (tape / "setup.json").write_text(json.dumps(setup), encoding="utf-8")
+            try:
+                tape.rename(dest)
+            except OSError:
+                if not setup_file.is_file():
+                    raise
+    return asset, json.loads(setup_file.read_text(encoding="utf-8"))
 
 
 def practice_start(marker, seconds):

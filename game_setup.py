@@ -1,4 +1,4 @@
-"""Select and verify the user's retail game disc for the standalone Windows player."""
+"""Select and verify the user's retail game disc for the standalone desktop player."""
 
 import hashlib
 import os
@@ -8,15 +8,10 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, ttk
 
-from engine_session import Engine, read_json, write_json
+from engine_session import Engine, profile_directory, read_json, write_json
 
 RETAIL_BYTES = 1459978240
 RETAIL_SHA1 = "d4e70c064cc714ba8400a849cf299dbd1aa326fc"
-
-
-def profile_directory():
-    return Path(os.environ.get("MELEE_LAB_DATA") or
-                Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local/share")) / "MeleeTrainingLab")
 
 
 def signature(stat):
@@ -106,7 +101,7 @@ def select_iso(root, receipt_file, *, initial=False):
     def choose():
         directory = Path(old_path).parent if isinstance(old_path, str) else None
         path = filedialog.askopenfilename(parent=dialog, title="Select your Melee ISO",
-                                          filetypes=[("Melee disc image", "*.iso *.gcm"), ("All files", "*.*")],
+                                          filetypes=[("Melee disc image", ("*.iso", "*.gcm")), ("All files", "*")],
                                           initialdir=str(directory) if directory and directory.is_dir() else None)
         if not path:
             return

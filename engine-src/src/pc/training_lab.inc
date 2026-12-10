@@ -1460,6 +1460,9 @@ void pc_lab_count_draw(void)
     lab.scene_draws++;
     if (lab.seeking) lab.seek_draws++;
     lab.drawn_frame = lab.frame;
+#ifdef __APPLE__
+    aurora_training_mark_draw(lab.drawn_frame, lab.paused);
+#endif
     lab.drawn_paused = lab.paused && !lab.seeking;
     lab.scene_changed = false;
 }

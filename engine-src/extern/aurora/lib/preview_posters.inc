@@ -20,6 +20,7 @@ static std::atomic<bool> copying{false};
 struct Request {
   int frame;
   bool scrub;
+  uint64_t viewport_generation = 0;
 };
 enum class ScrubState { Idle, Requested, Submitted, Complete, Failed };
 static std::atomic<ScrubState> scrub_state{ScrubState::Idle};
@@ -42,12 +43,38 @@ static bool pending() {
 // This runs on the main thread after game draw recording, before the packet is queued.
 // Reading the request on the render worker could label an older queued frame as the target.
 static std::optional<Request> take_request() {
-  if (directory().empty() || copying.load()) return {};
+  if (copying.load()) return {};
+#ifdef SDL_PLATFORM_MACOS
+  auto viewport_request = []() -> std::optional<Request> {
+    if (!training_frame::ready.load() || !training_frame::shared_buffer() ||
+        training_frame::drawn_frame == INT32_MIN) return {};
+    const auto generation = training_frame::generation.load();
+    if (training_frame::paused || !training_frame::published.load()) {
+      // The GPU records two asynchronous draw slots. Check several draws of
+      // the *same* paused picture after its pipelines have finished compiling.
+      static uint64_t last_generation, last_misses;
+      static unsigned quiet_draws;
+      const auto diagnostic = gfx::pipeline_diagnostics();
+      if (last_generation != generation || diagnostic.pending || last_misses != diagnostic.missingDraws)
+        quiet_draws = 0;
+      else
+        ++quiet_draws;
+      last_generation = generation;
+      last_misses = diagnostic.missingDraws;
+      if (quiet_draws < 4) return {};
+    }
+    copying.store(true);
+    return Request{training_frame::drawn_frame, false, generation};
+  };
+#else
+  auto viewport_request = []() -> std::optional<Request> { return {}; };
+#endif
+  if (directory().empty()) return viewport_request();
   bool scrub = scrub_state.load() == ScrubState::Requested;
   int frame = scrub_frame;
   if (!scrub) {
     std::ifstream in(directory() / "poster.request");
-    if (!(in >> frame)) return {};
+    if (!(in >> frame)) return viewport_request();
   }
   static int last = -2147483647;
   static uint64_t misses;
@@ -98,6 +125,14 @@ static void encode(Request request, wgpu::CommandEncoder& encoder,
         bool saved = false;
         if (status == wgpu::MapAsyncStatus::Success) {
           const auto* raw = static_cast<const uint8_t*>(pixels.GetConstMappedRange());
+#ifdef SDL_PLATFORM_MACOS
+          if (request.viewport_generation) {
+            training_frame::publish(request.viewport_generation, request.frame, raw, w, h, stride, bgra);
+            pixels.Unmap();
+            finish(request, true);
+            return;
+          }
+#endif
           const uint32_t outW = std::min(w, request.scrub ? 384u : 640u), outH = std::max(1u, h*outW/w);
           auto dest = directory() / ((request.scrub ? "scrub-" : "poster-") + std::to_string(request.frame) + ".ppm");
           auto temp = directory() / "poster.ppm.part";

@@ -589,9 +589,14 @@ static void lab_save_tape_state(void)
     LabTapeState* image=lab_image_slot(tapes.cache);
     bool cached=image->checkpoint.valid && !strcmp(image->key,tapes.cache) && image->checkpoint.frame==lab.frame;
     if(!cached && !lab_capture_image(image))return;
+#ifdef _WIN32
+    /* Cross-process disk snapshots currently depend on the Windows address
+     * map. Keep the in-process image on other hosts without copying hundreds
+     * of megabytes to a background writer that cannot serialize it. */
     if(image->persisted)lab_state_saved_frame=lab.frame;
     if(SDL_GetTicks()>=image->next_write)lab_submit_write(image,false);
     lab_save_prefixes(image);
+#endif
 }
 
 static void lab_start_observations(const char* data,uint32_t size)

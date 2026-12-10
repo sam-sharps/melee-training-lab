@@ -36,6 +36,7 @@
 
 #include "system_info.hpp"
 #include "tracy/Tracy.hpp"
+#include "training_shared_frame.hpp"
 #include "preview_posters.inc"
 
 namespace aurora {
@@ -383,7 +384,7 @@ void end_frame() noexcept {
     auto surfaceStatus = wgpu::SurfaceGetCurrentTextureStatus::Error;
     {
       window::SurfaceLock surfaceLock;
-      if (window::is_presentable() && g_surface) {
+      if (!training_frame::offscreen() && window::is_presentable() && g_surface) {
         ZoneScopedN("Acquire texture");
         AndroidTraceScope trace("Surface acquire");
         wgpu::SurfaceTexture surfaceTexture;
@@ -475,7 +476,7 @@ void end_frame() noexcept {
         imgui::render(pass, imguiDrawData);
         pass.End();
       }
-    } else {
+    } else if (!training_frame::offscreen()) {
       Log.info("Skipping present; no usable surface texture ({})", magic_enum::enum_name(surfaceStatus));
     }
     if (poster) training_poster::encode(*poster, encoder, afterSubmitCallbacks);
@@ -523,7 +524,7 @@ void end_frame() noexcept {
         Log.warn("Surface present failed");
         webgpu::release_surface();
       }
-    } else if (g_surface) {
+    } else if (g_surface && !training_frame::offscreen()) {
       switch (surfaceStatus) {
       case wgpu::SurfaceGetCurrentTextureStatus::Timeout:
         Log.warn("Surface texture acquisition timed out");

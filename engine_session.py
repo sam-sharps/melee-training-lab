@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -48,10 +49,24 @@ def write_json(path, value):
     os.replace(temp, path)
 
 
+def profile_directory():
+    if override := os.environ.get("MELEE_LAB_DATA"):
+        return Path(override)
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "MeleeTrainingLab"
+    return Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local/share")) / "MeleeTrainingLab"
+
+
+def native_display_supported():
+    return sys.platform in ("darwin", "win32")
+
+
 class Engine:
     # Parked engines still need their files when the user returns to a situation.
     _running_directories = set()
     _prune_lock = threading.Lock()
+    # App-owned native processes expose their shared picture in the original session folder.
+    surface_files = {}
 
     def __init__(self, data):
         self.data = Path(data)
@@ -71,7 +86,7 @@ class Engine:
     @staticmethod
     def runtime():
         home = Path(__file__).resolve().parent
-        exe = Path(os.environ.get("MELEE_LAB_ENGINE", home / "runtime" / "melee.exe"))
+        exe = Path(os.environ.get("MELEE_LAB_ENGINE", home / "runtime" / ("melee" if sys.platform == "darwin" else "melee.exe")))
         disc = Path(os.environ.get("MELEE_LAB_DISC", exe.parent / "resources" / "game.iso"))
         return exe, disc
 
@@ -194,24 +209,19 @@ class Engine:
             SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS="1",
         )
         launch_options = {}
+        if setup.get("embedded"):
+            env.update(MELEE_LAB_EMBEDDED="1", MELEE_FLIGHT_RECORDER="0", MELEE_PREWARM="0")
+            if sys.platform == "darwin":
+                env["SDL_MAC_BACKGROUND_APP"] = "1"
+                if not setup.get("poster_job") or setup.get("promotable"):
+                    env["MELEE_LAB_SURFACE"] = str((folder / "game-surface.rgb").resolve())
+        if setup.get("poster_job"):
+            env["MELEE_LAB_POSTERS"] = "1"
+            if setup.get("scrub_worker") and not setup.get("preview"):
+                env["MELEE_PIPELINE_SYNC"] = "1"
         if os.name == "nt":
-            # The native executable uses the console subsystem. A pythonw.exe
-            # parent would otherwise flash a conhost for each new renderer.
+            # Prevent a console from flashing during each new render process.
             flags = subprocess.CREATE_NO_WINDOW
-            if setup.get("embedded"):
-                env["MELEE_LAB_EMBEDDED"] = "1"
-                # The trainer owns its replay and fidelity telemetry. The
-                # network flight recorder would write every idle video frame.
-                env["MELEE_FLIGHT_RECORDER"] = "0"
-                # Each preview or parked match needs only its stage and fighters.
-                # The upstream startup prefetch otherwise reads the entire disc archive.
-                env["MELEE_PREWARM"] = "0"
-            if setup.get("poster_job"):
-                env["MELEE_LAB_POSTERS"] = "1"
-                if setup.get("scrub_worker") and not setup.get("preview"):
-                    # Offline samples need one complete GPU draw per requested
-                    # frame. Their private renderer can wait for new shaders.
-                    env["MELEE_PIPELINE_SYNC"] = "1"
             if setup.get("audit") and not setup.get("preview"):
                 flags |= subprocess.BELOW_NORMAL_PRIORITY_CLASS
                 if not setup.get("embedded"):
@@ -237,6 +247,8 @@ class Engine:
                 stderr=subprocess.STDOUT,
                 **launch_options,
             )
+        if "MELEE_LAB_SURFACE" in env:
+            self.surface_files[self.proc.pid] = Path(env["MELEE_LAB_SURFACE"])
         self.launch_directory = folder
         self._running_directories.add(folder)
         self._prune_sessions()
@@ -362,6 +374,10 @@ class Engine:
                 except subprocess.TimeoutExpired:
                     self.proc.kill()
                     self.proc.wait()
+        if self.proc is not None:
+            path = self.surface_files.pop(self.proc.pid, None)
+            if path:
+                path.unlink(missing_ok=True)
         self.key = None
         self._running_directories.discard(self.directory)
         self._running_directories.discard(self.launch_directory)

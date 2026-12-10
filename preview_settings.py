@@ -11,6 +11,12 @@ DEFAULT_PREVIEW = {"lookback_seconds": 30.0, "cue_seconds": 6.0, "speed": 100}
 PREVIEW_SPEEDS = (50, 100, 200, 400)
 
 
+def elapsed_time(frames, *, precise=False):
+    seconds, remainder = divmod(max(0, int(frames)), 60)
+    clock = f"{seconds // 60}:{seconds % 60:02}"
+    return f"{clock}.{remainder * 100 // 60:02}" if precise else clock
+
+
 def timing_preferences(lookback_seconds, cue_seconds, speed):
     lookback, cue = float(lookback_seconds), float(cue_seconds)
     if not (math.isfinite(lookback) and math.isfinite(cue) and 0 <= cue <= lookback):

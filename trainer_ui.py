@@ -1,4 +1,4 @@
-"""Windows desktop controls for Melee Training Lab. Run with pythonw trainer_ui.py."""
+"""Desktop controls for Melee Training Lab."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import ctypes
 import math
 import queue
 import re
+import sys
 import threading
 import time
 import traceback
@@ -16,6 +17,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from clip_timeline import ClipTimeline
+from preview_settings import elapsed_time
 from embedded_game import NativeViewport
 from engine_session import read_json, write_json
 from game_setup import has_retail_engine, prepare_game, profile_directory, select_iso
@@ -64,6 +66,7 @@ KINDS = {
     "All situations": "",
     "Has variations": "family",
     "Match bookmarks": "bookmark",
+    "Opened replays": "replay",
     "My situations": "custom",
     "Saved variations": "version",
     "Training drills": "drill",
@@ -547,7 +550,7 @@ class PracticeSurface(tk.Canvas):
         # may have exited between snapshots; attach validates both HWNDs.
         view = self.views.pop(pid, None)
         if view is None:
-            view = NativeViewport(pid, self.winfo_id())
+            view = NativeViewport(pid, self)
         self.views[pid] = view
         if len(self.views) > 8:
             for key, cached in tuple(self.views.items()):
@@ -646,7 +649,7 @@ class PracticeSurface(tk.Canvas):
         if not self.visible:
             self.resize()
         # SDL masks its child during a seek, including seeks shorter than a UI poll.
-        view.show()
+        view.show(frame=engine.get("frame") if engine.get("paused") else None)
         return self.check_visible()
 
     def check_visible(self):
@@ -811,6 +814,7 @@ class PracticePane(ttk.Frame):
         more = ttk.Frame(options)
         more.grid(row=0, column=2, sticky="e")
         self.save_changes_button = ttk.Button(more, text="Save changes", command=self.save_changes)
+        self.mark_button = ttk.Button(more, text="Mark moment", command=self.mark_moment)
         self.fork_button = ttk.Button(
             more, text="Save as new variation…", command=self.save_variation
         )
@@ -838,6 +842,8 @@ class PracticePane(ttk.Frame):
             action_width = self.fork_button.winfo_reqwidth()
             if self.save_changes_button.winfo_manager():
                 action_width += self.save_changes_button.winfo_reqwidth() + 4
+            if self.mark_button.winfo_manager():
+                action_width += self.mark_button.winfo_reqwidth() + 4
             narrow = row > 0 or used + action_width + 6 > width
             more.grid(
                 row=int(narrow),
@@ -907,7 +913,7 @@ class PracticePane(ttk.Frame):
             self.drag_job = None
         self.dragging = phase in ("begin", "drag")
         self.drag_target = frame
-        self.time_text.set(f"{signed((frame - self.selected['marker']) / FPS)} s")
+        self.time_text.set(self.frame_clock(frame))
         if phase == "cancel":
             frame = self.drag_origin
         self.app.player.picture(frame, original=not engine.get("modified_attempt"))
@@ -953,6 +959,16 @@ class PracticePane(ttk.Frame):
         if self.selected and self.clip_timeline.enabled and not (self.app.transition or self.app.pending_selection):
             self.set_clip_bound(edge, self.clip_timeline.frame)
 
+    def frame_clock(self, frame):
+        if self.selected.get("kind") == "replay":
+            return elapsed_time(frame - self.selected["first_frame"], precise=True)
+        return f"{signed((frame - self.selected['marker']) / FPS)} s"
+
+    def mark_moment(self):
+        if (self.selected.get("kind") == "replay" and self.clip_timeline.enabled
+                and not (self.dragging or self.app.transition or self.app.pending_selection)):
+            self.send("mark_moment", id=self.selected["id"], frame=self.clip_timeline.frame)
+
     def set_clip_bound(self, edge, frame):
         timeline = self.clip_timeline
         start = frame if edge == "start" else min(timeline.start, frame)
@@ -960,7 +976,8 @@ class PracticePane(ttk.Frame):
         if (start, end) != (timeline.start, timeline.end):
             self.pending_trim = start, end
             timeline.set_range(timeline.first, timeline.last, timeline.marker, start, end,
-                               preload_start=timeline.preload_start)
+                               preload_start=timeline.preload_start, review=timeline.review,
+                               moments=timeline.moments)
             self.send("clip_range", id=self.selected["id"], target="game", start=start, end=end)
 
     def end_scrub(self, event):
@@ -1012,7 +1029,7 @@ class PracticePane(ttk.Frame):
                 or self.state.get("engine", {}).get("pid") != pid):
             return
         self.clip_timeline.set_position(frame)
-        self.time_text.set(f"{signed((frame - self.clip_timeline.marker) / FPS)} s")
+        self.time_text.set(self.frame_clock(frame))
 
     def draw_transport(self, engine, settings):
         participants = tuple(
@@ -1072,6 +1089,13 @@ class PracticePane(ttk.Frame):
                 self.fighters[port].configure(text=label)
                 relayout = True
         show_save = self.selected.get("kind") == "version"
+        review = self.selected.get("kind") == "replay"
+        if review != bool(self.mark_button.winfo_manager()):
+            if review:
+                self.mark_button.pack(side="left", before=self.fork_button, padx=(0, 4))
+            else:
+                self.mark_button.pack_forget()
+            relayout = True
         if show_save != bool(self.save_changes_button.winfo_manager()):
             if show_save:
                 self.save_changes_button.pack(side="left", before=self.fork_button, padx=(0, 4))
@@ -1108,6 +1132,7 @@ class PracticePane(ttk.Frame):
         for button in (self.set_start_button, self.set_end_button):
             button.state(["!disabled" if trimmable else "disabled"])
         can_save = ready and engine.get("presentation_ready") and not self.app.pending_selection
+        self.mark_button.state(["!disabled" if trimmable else "disabled"])
         self.fork_button.state(["!disabled" if can_save else "disabled"])
         self.save_changes_button.state(["!disabled" if can_save and engine.get("modified_attempt") else "disabled"])
         self.edits_button.state(["!disabled" if ready and paused and engine.get("first_edit") is not None
@@ -1120,7 +1145,8 @@ class PracticePane(ttk.Frame):
                 if self.pending_trim is not None:
                     start, end = self.pending_trim
                 self.clip_timeline.set_range(first, last, mark, start, end,
-                                             preload_start=engine.get("scrub_start", start))
+                                             preload_start=engine.get("scrub_start", start), review=review,
+                                             moments=self.state.get("marked_frames", ()))
                 if (engine.get("pid") and engine.get("paused") and self.app.mode == "practice"
                         and self.app.input_overlay.visible and self.screen.visible):
                     # A queued session snapshot can be older than the most
@@ -1133,7 +1159,7 @@ class PracticePane(ttk.Frame):
                 high = max(end, frame)
                 self.scale.configure(from_=max(first, low), to=max(low + 1, min(last, high)))
                 self.scale.set(frame)
-            self.time_text.set(f"{signed((frame - mark) / FPS)} s")
+            self.time_text.set(self.frame_clock(frame))
 
     def add_percent_control(self, tab):
         line = ttk.Frame(tab, style="Card.TFrame")
@@ -1995,7 +2021,8 @@ class PracticePane(ttk.Frame):
         is_source = bool(item.get("path") or kind == "bookmark")
         self.notes.set(str(self.state.get("notes") or item.get("notes") or ""))
         self.edit_notes_btn.configure(text="Edit notes…" if self.notes.get() else "Add notes…")
-        self.del_btn.grid() if kind == "custom" else self.del_btn.grid_remove()
+        self.del_btn.configure(text="Remove replay…" if kind == "replay" else "Delete situation…")
+        self.del_btn.grid() if kind in ("custom", "replay") else self.del_btn.grid_remove()
         weights = self.state.get("weights") or {}
         chosen = int(s.get("slot", 1))
 
@@ -2028,7 +2055,7 @@ class PracticePane(ttk.Frame):
             (self.weight_btn, chosen in slots),
             (self.damage_btn, running),
             (self.timed_btn, running),
-            (self.del_btn, kind == "custom"),
+            (self.del_btn, kind in ("custom", "replay")),
             (self.rec_btn, available and not recording),
             (self.finish_btn, bool(recording)),
             (self.play_slot_btn, available and int(s.get("slot", 1)) in slots),
@@ -2227,11 +2254,15 @@ class TrainerApp:
         root.bind("<Control-f>", self.search_library)
         root.bind("<Control-Shift-R>", self.show_recordings)
         root.bind("<Control-n>", lambda _: self.new())
+        self.mac_shortcuts = root.tk.call("tk", "windowingsystem") == "aqua"
+        root.bind("<Command-o>" if self.mac_shortcuts else "<Control-o>", lambda _: self.open_replay())
         root.bind(
             "<Escape>", lambda _: self.form.cancel() if self.form is not None else None
         )
         self.add_menus()
         root.protocol("WM_DELETE_WINDOW", self.close)
+        if self.mac_shortcuts:
+            root.createcommand("::tk::mac::Quit", self.close)
         self.next_full_poll = 0.0
         self.tick_job = root.after(30, self.tick)
 
@@ -2273,6 +2304,8 @@ class TrainerApp:
     def add_menus(self):
         menus = tk.Menu(self.root)
         library = tk.Menu(menus, tearoff=False)
+        library.add_command(label="Open replay…", accelerator="Command+O" if self.mac_shortcuts else "Ctrl+O",
+                            command=self.open_replay)
         library.add_command(
             label="New situation…", accelerator="Ctrl+N", command=self.new
         )
@@ -2473,12 +2506,12 @@ class TrainerApp:
         heading.columnconfigure(0, weight=1)
         title = ttk.Label(heading, text="Library", style="Library.TLabel")
         title.grid(row=0, column=0, sticky="w")
-        new = ttk.Button(heading, text="New situation…", command=self.new)
-        new.grid(row=0, column=1, sticky="e")
+        opener = ttk.Button(heading, text="Open replay…", command=self.open_replay)
+        opener.grid(row=0, column=1, sticky="e")
 
         def fit_heading(event):
-            narrow = title.winfo_reqwidth() + new.winfo_reqwidth() + 5 > event.width
-            new.grid(row=int(narrow), column=0 if narrow else 1, sticky="w" if narrow else "e")
+            narrow = title.winfo_reqwidth() + opener.winfo_reqwidth() + 5 > event.width
+            opener.grid(row=int(narrow), column=0 if narrow else 1, sticky="w" if narrow else "e")
 
         heading.bind("<Configure>", fit_heading)
         self.search = tk.StringVar()
@@ -2941,6 +2974,18 @@ class TrainerApp:
     def source(self):
         ReplayFoldersDialog(self)
 
+    def open_replay(self, path=None):
+        if not path:
+            directory = self.state.get("settings", {}).get("replay_dir")
+            path = filedialog.askopenfilename(parent=self.root, title="Open Slippi replay",
+                                              initialdir=directory if directory and Path(directory).is_dir() else None,
+                                              filetypes=[("Slippi replay", "*.slp"), ("All files", "*")])
+        if path:
+            if self.form is not None:
+                self.form.cancel()
+            self.notify(f"Opening {Path(path).name}…")
+            self.create_and_show("open_replay", {"path": str(path)})
+
     def scan(self):
         if not self.state.get("settings", {}).get("replay_dir"):
             self.source()
@@ -2981,10 +3026,10 @@ class TrainerApp:
     def delete(self):
         item = self.selected
         kind = item.get("kind")
-        if kind not in ("custom", "version") or self.transition or self.pending_selection or self.form:
+        if kind not in ("custom", "version", "replay") or self.transition or self.pending_selection or self.form:
             return
         identity = item["id"]
-        description = "variation" if kind == "version" else "situation"
+        description = {"version": "variation", "replay": "replay"}.get(kind, "situation")
         prompt = f'Delete “{item["title"]}” from your library?'
         if any(row.get("parent_id") == identity for row in self.items.values()):
             prompt += " Its saved child variations will stay in the library."
@@ -3273,7 +3318,7 @@ class TrainerApp:
         noun = (
             "result"
             if needle
-            else {"bookmark": "bookmark", "drill": "drill"}.get(kind, "situation")
+            else {"bookmark": "bookmark", "drill": "drill", "replay": "replay"}.get(kind, "situation")
         )
         self.count.set(f"{len(items):,} {noun}{'' if len(items) == 1 else 's'}")
 
@@ -3402,6 +3447,10 @@ class TrainerApp:
                         self.notify(f'Saved {saved["title"]}')
                 if action == "save_version":
                     self.notify(f"Saved {params['title']}")
+                if action == "open_replay":
+                    self.notice_until = 0
+                if action == "mark_moment":
+                    self.notify(f"Saved {state['marked_moment']['title']} to the library.")
                 if action == "save_changes":
                     self.player.forget_situation(params["id"])
                     name = next((v["title"] for v in state.get("versions", ()) if v["id"] == params["id"]), "")
@@ -3670,11 +3719,27 @@ def main():
     except (AttributeError, OSError):
         pass
     root = tk.Tk()
+    # Finder can deliver a replay while the first-run disc picker is open.
+    # This is a single-window app, so keep the most recently requested game.
+    app = None
+    pending = next((p for p in reversed(sys.argv[1:]) if Path(p).suffix.lower() == ".slp"), None)
+
+    def open_document(*paths):
+        nonlocal pending
+        if paths:
+            pending = paths[-1]
+        if app is not None and pending:
+            root.after_idle(app.open_replay, pending)
+            pending = None
+
+    if root.tk.call("tk", "windowingsystem") == "aqua":
+        root.createcommand("::tk::mac::OpenDocument", open_document)
     try:
         if not prepare_game(root):
             root.destroy()
             return
-        TrainerApp(root, LabSession())
+        app = TrainerApp(root, LabSession())
+        open_document()
         root.mainloop()
     except Exception as exc:
         messagebox.showerror("Melee Training Lab", str(exc), parent=root)

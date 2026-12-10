@@ -20,6 +20,9 @@ bool pc_lab_fast_seek(void);
 bool pc_lab_poll_paused(void);
 bool pc_lab_skip_draw(void);
 void pc_lab_count_draw(void);
+#ifdef __APPLE__
+void aurora_training_mark_draw(int frame, bool paused);
+#endif
 bool aurora_training_paused_draw(bool changed, bool scanning);
 bool aurora_training_poster_pending(void);
 void aurora_training_request_scrub(int frame);

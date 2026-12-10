@@ -374,13 +374,13 @@ class DesktopSwitching(unittest.TestCase):
             self.assertIs(surface.current, first)
             self.assertFalse(surface.sync(dict(ready, pid=20)))
             self.assertTrue(surface.show_requested)
-            sibling.show.assert_called_once_with()
+            sibling.show.assert_called_once_with(frame=None)
             self.assertTrue(surface.sync(dict(ready, pid=10)))
             # Windows had not yet shown sibling, but its outstanding request
             # must be revoked before the Original can become active again.
             sibling.hide.assert_called_once_with(wait=False)
             self.assertIs(surface.current, first)
-            create.assert_called_once_with(20, 42)
+            create.assert_called_once_with(20, surface)
 
     def test_background_window_setup_never_blocks_startup_or_an_immediate_click(self):
         surface = self.surface()

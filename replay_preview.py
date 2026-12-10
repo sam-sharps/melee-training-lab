@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import os
 from pathlib import Path
 import time
 import tkinter as tk
@@ -11,7 +10,7 @@ from tkinter import ttk
 
 from clip_timeline import ClipTimeline
 from embedded_game import NativeViewport, game_view_size
-from engine_session import Engine
+from engine_session import Engine, native_display_supported
 from preview_posters import PosterCache, PosterImages, _write_png
 from preview_worker import PreparedPreview, PreviewWorker
 from preview_settings import DEFAULT_PREVIEW, PREVIEW_SPEEDS, preview_frames
@@ -716,9 +715,9 @@ class ReplayPreview(ttk.Frame):
             self.loaded = True
         if self.engine or self.loading or not self._available():
             return
-        if os.name != "nt":
+        if not native_display_supported():
             if not background:
-                self.error = "Native preview is available on the Windows trainer."
+                self.error = "Native preview requires macOS or Windows."
             self.playing = False
             return
         self.loading = True
@@ -767,7 +766,7 @@ class ReplayPreview(ttk.Frame):
         if result.speed != self.preferences["speed"]:
             self.engine.command("speed", self.preferences["speed"])
         self.preload_target = self.end
-        self.viewport = NativeViewport(self.engine.proc.pid, self.canvas.winfo_id())
+        self.viewport = NativeViewport(self.engine.proc.pid, self.canvas)
         self.deadline = time.monotonic() + 60
         self.loading = False
 

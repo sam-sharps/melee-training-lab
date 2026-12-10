@@ -4,6 +4,7 @@ import configparser
 import ctypes
 import json
 import os
+import sys
 from pathlib import Path
 
 
@@ -25,8 +26,10 @@ def _object(path):
 
 
 def discover_slippi(documents=None, roaming=None):
-    documents = Path(documents) if documents is not None else documents_directory()
-    roaming = roaming or os.environ.get("APPDATA")
+    mac = sys.platform == "darwin"
+    replay_parent = Path(documents) if documents is not None else (Path.home() if mac else documents_directory())
+    if roaming is None:
+        roaming = Path.home() / "Library" / "Application Support" if mac else os.environ.get("APPDATA")
     settings = {}
     code = ""
     dolphin_path = None
@@ -36,8 +39,12 @@ def discover_slippi(documents=None, roaming=None):
         if isinstance(value, dict):
             settings = value
         netplay = ["netplay-beta", "netplay"] if settings.get("useNetplayBeta") else ["netplay", "netplay-beta"]
-        for folder in netplay:
-            user = launcher / folder / "User"
+        dolphin = Path(roaming) / "com.project-slippi.dolphin" if mac else launcher
+        users = [dolphin / folder / "User" for folder in netplay]
+        if mac:
+            # Legacy Slippi stores the play key under the shared Dolphin root.
+            users.extend([dolphin, *(launcher / folder / "User" for folder in netplay)])
+        for user in users:
             if not dolphin_path:
                 config = configparser.ConfigParser(interpolation=None, strict=False, allow_no_value=True)
                 try:
@@ -58,7 +65,7 @@ def discover_slippi(documents=None, roaming=None):
     for value in [primary, *(extras if isinstance(extras, list) else [])]:
         if isinstance(value, str) and Path(value).is_absolute() and value not in folders:
             folders.append(value)
-    fallback = str(documents / "Slippi")
+    fallback = str(replay_parent / "Slippi")
     if not folders or (Path(fallback).is_dir() and fallback not in folders):
         folders.append(fallback)
     return {"replay_dir": folders[0], "replay_dirs": folders[1:], "connect_code": code}
