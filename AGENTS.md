@@ -16,7 +16,7 @@ python release/package_windows.py --engine engine-src/build/melee.exe --licenses
 
 Before staging a release, run `python release/check_source.py` to check tracked files for disc images, personal data, unexpected binaries and the retail artwork formerly stored in source arrays. Use `python -m unittest discover -s tests` for the replay and desktop tests. Run the installer on a fresh Windows system and select a matching user-supplied ISO to exercise the native game.
 
-Attach `MeleeTrainingLab-Setup.exe` to the GitHub release. Copy the SHA-256 line from `dist/MeleeTrainingLab-Setup.exe.sha256` into the release notes so players can verify their download.
+`app_version.py` supplies the version for the updater, the Windows installer and the Mac app. Tag the build commit `vX.Y.Z` to match `VERSION`. Upload `MeleeTrainingLab-Setup.exe` and `MeleeTrainingLab-macOS-arm64.zip` to the same draft GitHub release and include both SHA-256 checksums in its notes. Publish it as the latest stable release after both assets are ready. The app and the README use those exact asset names. Test each published download as an upgrade from an older updater-enabled build, including relaunch and access to the existing library.
 
 ## Build the macOS app
 

@@ -12,6 +12,8 @@ import sysconfig
 from PyInstaller.config import CONF
 
 root = Path(SPECPATH).parent
+sys.path.insert(0, str(root))
+from app_version import VERSION
 sys.path.insert(0, str(root / "release"))
 from package_windows import APP, CONTROLLER_ART, DISC_SHA256
 
@@ -64,9 +66,10 @@ minimum_macos = max(minimum_versions, key=lambda v: tuple(map(int, v.split("."))
 document_type = "io.github.project-slippi.replay"
 app = BUNDLE(
     bundle, name=APP + ".app", icon=str(root / "assets/gamecube/controller.png"),
-    bundle_identifier="io.github.sam-sharps.melee-training-lab", version="0.1.0",
+    bundle_identifier="io.github.sam-sharps.melee-training-lab", version=VERSION,
     info_plist={
         "CFBundleDisplayName": APP,
+        "CFBundleVersion": VERSION,
         "LSMinimumSystemVersion": minimum_macos,
         "NSHighResolutionCapable": True,
         "CFBundleDocumentTypes": [{

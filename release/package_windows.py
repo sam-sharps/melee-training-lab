@@ -12,6 +12,9 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from app_version import VERSION
+
 APP = "Melee Training Lab"
 CONTROLLER_ART = (
     "ATTRIBUTION.txt", "controller.svg", "controller.png", "controller-legacy.gif", "shortcuts.svg",
@@ -121,7 +124,7 @@ def main():
         forbidden = {".iso", ".gcm", ".dol", ".slp", ".slpz", ".nmsb", ".rvz", ".gcs", ".sqlite3"}
         if any(p.suffix.lower() in forbidden for p in app.rglob("*")):
             raise ValueError("Unexpected game or user data in installer input")
-        subprocess.run([str(args.iscc), "/Qp", f"/DPayload={app}", f"/DOutput={out}",
+        subprocess.run([str(args.iscc), "/Qp", f"/DAppVersion={VERSION}", f"/DPayload={app}", f"/DOutput={out}",
                         str(ROOT / "release" / "installer.iss")], check=True)
     installer = out / "MeleeTrainingLab-Setup.exe"
     checksum = write_installer_checksum(installer)

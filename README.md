@@ -10,8 +10,10 @@ https://github.com/user-attachments/assets/48c147fa-93fe-4e29-b1a1-d026f0b6528c
 
 I can also open a whole singles replay, scrub to the spot I want, and play either side. I only mark the moment if I want to come back to it.
 
-On Windows, run the installer. On Mac, unzip the download and open **Melee Training Lab**. The first time you open the app, choose your unmodified **US 1.02 Melee ISO**. It finds your Slippi replay folder automatically. You can add others under **Library → Replay folders…**.
+On Windows, run the installer. On Mac, unzip the download, move **Melee Training Lab** to Applications, and open it. The first time you open the app, choose your unmodified **US 1.02 Melee ISO**. It finds your Slippi replay folder automatically. You can add others under **Library → Replay folders…**.
 
-[Download for macOS (Apple Silicon, macOS 27.2 or later)](https://github.com/sam-sharps/melee-training-lab/releases/download/v0.1.0/MeleeTrainingLab-macOS-arm64.zip)
+If you’re on v0.1.0, download the new version once. From v0.2.0 on, the app downloads updates in the background. Choose **Update ready → Restart to install** when you’re between games.
 
-[Download for Windows (64-bit)](https://github.com/sam-sharps/melee-training-lab/releases/download/v0.1.0/MeleeTrainingLab-Setup.exe)
+[Download for macOS (Apple Silicon, macOS 27.2 or later)](https://github.com/sam-sharps/melee-training-lab/releases/latest/download/MeleeTrainingLab-macOS-arm64.zip)
+
+[Download for Windows (64-bit)](https://github.com/sam-sharps/melee-training-lab/releases/latest/download/MeleeTrainingLab-Setup.exe)

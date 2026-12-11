@@ -16,6 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
 
+from app_updates import ASSETS as UPDATE_ASSETS, UpdateMenu
 from clip_timeline import ClipTimeline
 from preview_settings import elapsed_time
 from embedded_game import NativeViewport
@@ -2381,6 +2382,8 @@ class TrainerApp:
         playback.add_checkbutton(label="Controller inputs", variable=self.input_overlay.enabled,
                                  command=self.input_overlay.set_enabled)
         menus.add_cascade(label="Playback", menu=playback)
+        if getattr(sys, "frozen", False) and sys.platform in UPDATE_ASSETS:
+            self.updates = UpdateMenu(self, menus)
         self.root.configure(menu=menus)
 
     def style(self):
@@ -3832,4 +3835,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.platform == "darwin" and sys.argv[1:2] == ["--finish-macos-update"]:
+        from mac_update import finish_macos_update
+        finish_macos_update()
+    else:
+        main()
