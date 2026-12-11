@@ -129,12 +129,27 @@ def relocate_folders(cache_path, replacements, code, audited_markers, sequence=s
                            (str(new), new_root, stat.st_mtime_ns, size, version, packed))
 
 
+def replay_names(players, port):
+    """Library labels follow the row's fighter ports, including a bookmark made by P2."""
+    player = next((p for p in players if p["port"] == port), None)
+    if player is None:
+        return {}
+    rivals = [p for p in players if p["port"] != port]
+
+    def label(p):
+        return " ".join((p.get("name") or "").split()) or p.get("code") or ""
+
+    return dict(player_name=label(player), connect_code=player.get("code") or "",
+                opponent_name=", ".join(filter(None, map(label, rivals))),
+                opponent_code=", ".join(p["code"] for p in rivals if p.get("code")))
+
+
 def _read(cache_path, roots, code, sequence, *, remember_content=False):
     with closing(slp._db(cache_path)) as db, db:
         _location_tables(db)
         locations = _locations(db)
         files = {}
-        records = []
+        records = {}
         # A path can belong to nested roots. The old index's folder column
         # contains whichever root last scanned it; ownership is determined
         # by the configured folders so changing that root keeps its ID.
@@ -145,8 +160,8 @@ def _read(cache_path, roots, code, sequence, *, remember_content=False):
             priority = next((i for i, root in enumerate(roots) if _contains(root, key)), None)
             if priority is not None and key not in files:
                 files[key] = IndexedFile(priority, insertion, modified, size)
-                records.append((path, packed, error))
-        result = slp._results(records, code, sequence)
+                records[path] = (path, packed, error)
+        result = slp._results(records.values(), code, sequence)
         by_size = defaultdict(set)
         for mark in result["markers"]:
             path = mark["path"]
@@ -171,8 +186,16 @@ def _read(cache_path, roots, code, sequence, *, remember_content=False):
                 seen.add(digest)
         if duplicates:
             result["markers"] = [m for m in result["markers"] if m["path"] not in duplicates]
+        # The index already retains identities for every port. Read each marked
+        # game's cached setup once, including when the original file is offline.
+        names_by_file = {}
         for mark in result["markers"]:
-            key = os.path.normcase(mark["path"])
+            path = mark["path"]
+            if path not in names_by_file:
+                players = json.loads(records[path][1])["players"]
+                names_by_file[path] = {p["port"]: replay_names(players, p["port"]) for p in players}
+            mark.update(names_by_file[path][mark["port"]])
+            key = os.path.normcase(path)
             location = locations.get(key)
             if not location:
                 continue

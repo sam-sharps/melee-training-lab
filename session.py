@@ -203,6 +203,7 @@ class LabSession:
             defaults, **self.prefs.get("default_settings", self.settings)
         )
         self.personal = read_json(self.data / "situations.json", {})
+        self.restore_replay_names()
         self.notes = read_json(self.data / "notes.json", {})
         self.library_layout = read_json(self.data / "library-layout.json", {
             "titles": {}, "folders": {}, "membership": {},
@@ -302,6 +303,23 @@ class LabSession:
     def all_rows(self):
         rows = {**self.bookmarks, **self.personal, **self.builtins}
         return {identity: self.library_row(row) for identity, row in rows.items()}
+
+    def restore_replay_names(self):
+        # Older imports and saved variations omitted identities from the library
+        # row. Their immutable setup still has them, even if the .slp is gone.
+        assets = {}
+        for row in self.personal.values():
+            if "player_name" in row:
+                continue
+            asset = row.get("asset")
+            if asset:
+                if asset not in assets:
+                    setup = read_json(self.data / "authored" / asset / "setup.json", {})
+                    assets[asset] = setup.get("players", [])
+                row.update(replay_sources.replay_names(assets[asset], row.get("port")))
+            if "name" in row and "player_name" not in row:
+                # Standalone copies of old bookmarks retained these two fields.
+                row["player_name"] = row.get("name") or row.get("connect_code") or ""
 
     def library_row(self, row):
         identity = row["id"]
@@ -446,6 +464,7 @@ class LabSession:
             first, last = setup["first_frame"], setup["last_frame"]
             row = dict(id=identity, kind="replay", asset=asset, title=Path(path).stem,
                        player=player["character"], opponent=opponent["character"],
+                       **replay_sources.replay_names(setup["players"], player["port"]),
                        stage=setup["stage"], stage_id=setup["stage_id"], date=setup.get("date") or now(),
                        port=player["port"], opponent_port=opponent["port"],
                        occupied_ports=[player["port"], opponent["port"]], first_frame=first,
@@ -486,7 +505,8 @@ class LabSession:
                 marker=mark["frame"],
                 player=mark["character"],
                 opponent=mark["opponent_character"],
-                opponent_name=mark["opponent"],
+                player_name=mark.get("player_name", mark.get("name") or mark.get("connect_code") or ""),
+                opponent_name=mark.get("opponent_name", mark["opponent"]),
             )
             row["title"] = f"{row['player']} vs. {row['opponent']}"
             rows[row["id"]] = row

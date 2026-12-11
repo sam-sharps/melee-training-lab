@@ -1,6 +1,6 @@
 # Practice guide
 
-Open Melee Training Lab and pick a situation by character matchup and stage. The library remembers your last selection. For first-time setup, see the [README](README.md).
+The library shows the characters, stage, and player names when the replay includes them. Type your opponent’s name in **Find** to see your games against them. If a player has only a Slippi connect code, the library shows that instead. The library remembers your last selection. For first-time setup, see the [README](README.md).
 
 ## Open a full replay
 

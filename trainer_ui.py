@@ -14,7 +14,7 @@ import tkinter as tk
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
 
 from clip_timeline import ClipTimeline
 from preview_settings import elapsed_time
@@ -164,56 +164,81 @@ def signed(value):
     return f"{value:+.2f}".rstrip("0").rstrip(".")
 
 
-def library_labels(rows):
-    """Build two-line labels against the entire library so searching preserves identity."""
+def replay_player_names(row):
+    names = (row.get("player_name"), row.get("opponent_name"))
+    if not any(names):
+        return ()
+    codes = (row.get("connect_code"), row.get("opponent_code"))
+    if names[0] == names[1] and all(codes) and codes[0] != codes[1]:
+        return codes
+    # Only one identity may be present, and singles can use any two ports.
+    sides = zip(names, ("port", "opponent_port"), ("player", "opponent"))
+    return tuple(name or (f"P{row[port] + 1}" if isinstance(row.get(port), int)
+                          else row.get(fighter) or "?") for name, port, fighter in sides)
+
+
+def fit_player_names(names, width, measure):
+    """Leave room for both players even when a tag is wide in the current font."""
+    join = " vs. ".join
+    if measure(join(names)) <= width:
+        return join(names)
+    available = width - measure(" vs. ")
+    widths = [measure(name) for name in names]
+    shortened = []
+    for i, name in enumerate(names):
+        limit = max(available // 2, available - widths[1 - i])
+        if widths[i] > limit:
+            while name and measure(name + "…") > limit:
+                name = name[:-1]
+            name += "…"
+        shortened.append(name)
+    return join(shortened)
+
+
+def library_labels(rows, format_names=" vs. ".join):
+    """Keep names, notes and repeat marks recognizable across library filters."""
     labels, groups = {}, defaultdict(list)
+    short = {"Captain Falcon": "Falcon", "Mr. Game & Watch": "G&W", "Donkey Kong": "DK",
+             "Ice Climbers": "ICs", "Jigglypuff": "Puff", "Ganondorf": "Ganon"}
     for row in rows:
-        player, opponent = row.get("player") or "", row.get("opponent") or ""
-        matchup = " vs. ".join(filter(None, (player, opponent)))
+        fighters = tuple(f for f in (row.get("player"), row.get("opponent")) if f)
+        matchup = " vs. ".join(fighters)
+        compact = " vs. ".join(short.get(f, f) for f in fighters)
         title, stage = row.get("title") or "Untitled", row.get("stage") or ""
+        names = replay_player_names(row)
         if row.get("kind") != "bookmark":
-            detail = " · ".join(filter(None, (stage, matchup if matchup != title else "")))
-            labels[row["id"]] = f"{title}\n{detail}"
+            detail = " · ".join(filter(None, (stage, (compact if names else matchup) if matchup != title else "")))
+            lines = [title, format_names(names), detail] if names else [title, detail]
+            labels[row["id"]] = "\n".join(lines)
             continue
         note = next((line.strip() for line in (row.get("notes") or "").splitlines() if line.strip()), "")
+        heading = row.get("custom_title") or note or matchup or title
         try:
             day = datetime.fromisoformat(row["date"].replace("Z", "+00:00")).astimezone().date()
         except (KeyError, ValueError, TypeError, AttributeError):
             day = None
-        heading = row.get("custom_title") or note or matchup or title
-        groups[(player, opponent, stage)].append((row, heading, day))
+        groups[(heading, matchup, compact, stage, names)].append((row, day))
 
-    short = {"Captain Falcon": "Falcon", "Mr. Game & Watch": "G&W", "Donkey Kong": "DK",
-             "Ice Climbers": "ICs", "Jigglypuff": "Puff", "Ganondorf": "Ganon"}
-    for (player, opponent, stage), marks in groups.items():
-        matchup = " vs. ".join(filter(None, (player, opponent)))
-        compact = " vs. ".join(short.get(f, f) for f in (player, opponent) if f)
-        days = {day for _, _, day in marks if day}
-        names = {row.get("opponent_name") or "" for row, _, _ in marks}
+    for (heading, matchup, compact, stage, names), marks in groups.items():
+        days = {day for _, day in marks if day}
         date_format = "%b %d, %Y" if len({d.year for d in days}) > 1 else "%b %d"
-        # Prefer a familiar opponent when that distinguishes more games.
-        by_name = "" not in names and len(names) > max(1, len(days))
-        contexts, title_counts = defaultdict(list), defaultdict(int)
-        for row, heading, day in marks:
-            context = row["opponent_name"] if by_name else (
-                day.strftime(date_format) if day and len(days) > 1 else "")
-            contexts[context].append((row, heading))
-            title_counts[heading] += 1
+        contexts = defaultdict(list)
+        for row, day in marks:
+            context = day.strftime(date_format) if day and len(days) > 1 else ""
+            contexts[context].append(row)
+        people = format_names(names) if names else ""
         for context, entries in contexts.items():
-            entries.sort(key=lambda pair: (pair[0].get("date") or "", pair[0].get("path") or "",
-                                           pair[0].get("marker", 0), pair[0]["id"]))
-            same_title = defaultdict(int)
-            for _, heading in entries:
-                same_title[heading] += 1
-            for ordinal, (row, heading) in enumerate(entries, 1):
-                detail = [stage]
-                if heading != matchup:
-                    detail.append(compact)
-                if title_counts[heading] > 1 and context:
-                    detail.append(context)
-                if same_title[heading] > 1:
-                    detail.append(f"Mark {ordinal}")
-                labels[row["id"]] = f"{heading}\n{' · '.join(filter(None, detail))}"
+            entries.sort(key=lambda r: (r.get("date") or "", r.get("path") or "", r.get("marker", 0), r["id"]))
+            for ordinal, row in enumerate(entries, 1):
+                mark = f"Mark {ordinal}" if len(entries) > 1 else ""
+                if people and heading == matchup:
+                    lines = [people, " · ".join(filter(None, (compact, stage)))]
+                    if mark or context:
+                        lines.append(" · ".join(filter(None, (context, mark))))
+                else:
+                    detail = " · ".join(filter(None, (stage, compact if heading != matchup else "", context, mark)))
+                    lines = [heading, people, detail] if people else [heading, detail]
+                labels[row["id"]] = "\n".join(lines)
     return labels
 
 
@@ -2413,7 +2438,9 @@ class TrainerApp:
                 "Accent.TButton",
                 foreground=[("disabled", "#79888c"), ("!disabled", TEAL)],
             )
-        style.configure("Library.Treeview", rowheight=47)
+        self.library_font = tkfont.Font(root=self.root, font=self.font)
+        style.configure("Library.Treeview", font=self.library_font,
+                        rowheight=max(47, self.library_font.metrics("linespace") * 3 + 6))
         style.map(
             "Treeview",
             background=[("selected", TINT)],
@@ -2581,6 +2608,20 @@ class TrainerApp:
         )
         self.library.column("situation", width=240, minwidth=120)
         self.library.grid(row=0, column=0, sticky="nsew")
+        self.library_name_width = 230
+
+        def fit_library(event):
+            width = max(1, event.width - 12)
+            if width == self.library_name_width:
+                return
+            self.library_name_width = width
+            if self.library.get_children():
+                labels = library_labels(self.items.values(), self.format_library_names)
+                for identity in self.library.get_children():
+                    if identity in labels:
+                        self.library.set(identity, "situation", labels[identity])
+
+        self.library.bind("<Configure>", fit_library)
         bar = ttk.Scrollbar(list_frame, orient="vertical", command=self.library.yview)
         self.library.configure(yscrollcommand=bar.set)
         bar.grid(row=0, column=1, sticky="ns")
@@ -3278,18 +3319,22 @@ class TrainerApp:
                     if 0 <= index < len(order) and order[index] in self.items:
                         yield self.items[order[index]]
 
+    def format_library_names(self, names):
+        return fit_player_names(names, self.library_name_width, self.library_font.measure)
+
     def draw_library(self):
         if not hasattr(self, "library"):
             return
         needle = self.search.get().casefold().strip()
         kind = KINDS[self.filter.get()]
-        labels = library_labels(self.items.values())
+        labels = library_labels(self.items.values(), self.format_library_names)
         terms = re.findall(r"\bmark \d+\b|\S+", " ".join(needle.split()))
 
         def matches(row):
             if not terms:
                 return True
-            names = ("title", "player", "opponent", "opponent_name", "notes", "opponent_character",
+            names = ("title", "player", "opponent", "player_name", "opponent_name", "connect_code", "opponent_code",
+                     "notes", "opponent_character",
                      "stage", "date", "kind", "path")
             text = " ".join((labels[row["id"]], *(str(row.get(k, "")) for k in names))).casefold()
             return all(
@@ -3571,7 +3616,10 @@ class TrainerApp:
                 i.get("stage"),
                 i.get("date"),
                 i.get("notes"),
+                i.get("player_name"),
                 i.get("opponent_name"),
+                i.get("connect_code"),
+                i.get("opponent_code"),
                 i.get("player"),
                 i.get("opponent"),
             )
@@ -3606,7 +3654,7 @@ class TrainerApp:
         context = family_root or item
         subtitle = [
             context.get("stage"),
-            context.get("opponent_name"),
+            " vs. ".join(replay_player_names(context)),
             (context.get("date") or "")[:10],
         ]
         if context and (context.get("kind") != "bookmark" or context.get("custom_title")):
@@ -3616,6 +3664,7 @@ class TrainerApp:
             subtitle = [
                 matchup if matchup != context.get("title") else "",
                 context.get("stage"),
+                " vs. ".join(replay_player_names(context)),
             ]
         self.subtitle.set(
             "  ·  ".join(str(v) for v in subtitle if v)

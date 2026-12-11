@@ -1,4 +1,5 @@
 """Open unmarked games and keep independent training moments on their original inputs."""
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -78,3 +79,25 @@ class OpenReplayTests(unittest.TestCase):
         self.assertEqual(self.lab.selected_id, full["id"])
         self.assertEqual(list(self.lab.personal), [full["id"]])
         self.assertEqual([p.name for p in (self.profile / "authored").iterdir()], [full["asset"]])
+
+    def test_player_names_survive_import_mark_and_older_saved_library(self):
+        game(self.file, display_names={1: "Cedar", 2: "Maple"})
+        self.lab.command("open_replay", path=self.file)
+        full = self.lab.selection()
+        mark = self.lab.mark_moment(full["id"], -117)
+        for row in (full, mark):
+            self.assertEqual((row["player_name"], row["opponent_name"]), ("Cedar", "Maple"))
+
+        self.lab.close()
+        self.file.unlink()
+        catalog = self.profile / "situations.json"
+        old_rows = json.loads(catalog.read_text(encoding="utf-8"))
+        for row in old_rows.values():
+            for key in ("player_name", "opponent_name", "connect_code", "opponent_code"):
+                row.pop(key)
+        catalog.write_text(json.dumps(old_rows), encoding="utf-8")
+        self.lab = LabSession(self.profile, scan=False)
+        for row in (self.lab.all_rows()[full["id"]], self.lab.all_rows()[mark["id"]]):
+            self.assertEqual((row["player_name"], row["opponent_name"], row["opponent_code"]),
+                             ("Cedar", "Maple", "RIVAL#4"))
+        self.assertEqual(json.loads(catalog.read_text(encoding="utf-8")), old_rows)

@@ -72,6 +72,31 @@ class LibraryFilterTests(unittest.TestCase):
         picker.event_generate("<<ComboboxSelected>>")
         self.pump()
 
+    def test_wide_names_share_the_row_and_remain_searchable_in_full(self):
+        ui = self.ui
+        first, second = "WWWWWWWWWWWWWWWW", "競技大会のさいごの相手です"
+        ui.items = {"match": dict(id="match", kind="replay", title="Last game", player="Marth", opponent="Fox",
+                                  stage="Battlefield", player_name=first, opponent_name=second,
+                                  connect_code="TEST#42", opponent_code="FOXY#98")}
+        self.window.geometry("260x530+32+32")
+        ui.draw_library()
+        self.pump()
+        label = ui.library.set("match", "situation")
+        title, names, matchup = label.splitlines()
+        self.assertEqual((title, matchup), ("Last game", "Battlefield · Marth vs. Fox"))
+        self.assertIn("…", names)
+        left, right = names.split(" vs. ")
+        self.assertTrue(left.startswith("W") and right.startswith("競"))
+        _, _, width, height = ui.library.bbox("match", "situation")
+        self.assertLessEqual(ui.library_font.measure(names), width - 4)
+        self.assertGreaterEqual(height, 3 * ui.library_font.metrics("linespace"))
+        for query in (second, first, "foxy#98", "test#42"):
+            ui.search.set(query)
+            self.assertEqual(ui.library.get_children(), ("match",))
+        self.window.geometry("700x530+32+32")
+        self.pump()
+        self.assertEqual(ui.library.set("match", "situation").splitlines()[1], f"{first} vs. {second}")
+
     def test_bookmark_button_dialog_applies_only_the_chosen_presses(self):
         ui = self.ui
         ui.workspace = ttk.Frame(self.window)

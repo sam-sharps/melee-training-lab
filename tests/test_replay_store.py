@@ -19,7 +19,7 @@ def event(kind, size, frame=None):
     return out
 
 
-def game(path, *, partial=False, frames=None, rival_buttons=None):
+def game(path, *, partial=False, frames=None, rival_buttons=None, display_names=None):
     sizes = {0x36: 0x2bd, 0x37: 0x43, 0x38: 0x4d, 0x3a: 9, 0x3c: 9, 0x39: 2}
     table = bytearray([0x35, 1 + 3 * len(sizes)])
     for k, n in sizes.items():
@@ -33,6 +33,10 @@ def game(path, *, partial=False, frames=None, rival_buttons=None):
     for port, code in [(1, TEST_CODE.replace("#", "＃")), (2, "RIVAL＃4")]:
         pos = 0x221 + port * 10
         encoded = code.encode("cp932")
+        start[pos:pos + len(encoded)] = encoded
+    for port, name in (display_names or {}).items():
+        pos = 0x1a5 + port * 31
+        encoded = name.encode("cp932")
         start[pos:pos + len(encoded)] = encoded
     raw = table + start
     # The first-frame hold is unknowable. The first predicted D-down on

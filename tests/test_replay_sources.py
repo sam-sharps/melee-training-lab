@@ -27,7 +27,7 @@ class ReplaySourcesTests(unittest.TestCase):
         self.db = self.root / "state" / "library.sqlite3"
 
     def test_primary_ids_survive_copies_equal_sizes_and_overlaps(self):
-        original = replay_store.scan_library(self.primary, self.db)["markers"]
+        original = sources.scan_library(self.primary, self.db)["markers"]
         shutil.copyfile(self.source, self.extra / "renamed.slp")
         extra = self.extra / "another.slp"
         # Same size and matchup, but a different replay (Game End method).
@@ -42,6 +42,30 @@ class ReplaySourcesTests(unittest.TestCase):
         self.assertEqual(combined["markers"], sources.load_library(self.db, folders)["markers"])
         self.assertEqual(original, sources.load_library(self.db, self.primary)["markers"])
         self.assertEqual(0, sources.scan_library(folders, self.db)["parsed"])
+
+    def test_cached_names_follow_the_port_that_marked_the_game(self):
+        game(self.source, display_names={2: "かえる"})
+        replay_store.scan_library(self.primary, self.db)
+        self.source.unlink()
+        first = sources.load_library(self.db, self.primary, TEST_CODE)["markers"][0]
+        rival = sources.load_library(self.db, self.primary, "RIVAL#4")["markers"][0]
+        self.assertEqual((first["player_name"], first["opponent_name"], first["opponent_code"]),
+                         (TEST_CODE, "かえる", "RIVAL#4"))
+        self.assertEqual((rival["player_name"], rival["opponent_name"]), ("かえる", TEST_CODE))
+        unknown = sources.replay_names([dict(port=0), dict(port=1, name="", code="")], 0)
+        self.assertEqual((unknown["player_name"], unknown["opponent_name"]), ("", ""))
+
+    def test_name_from_legacy_netplay_metadata(self):
+        def string(value):
+            encoded = value.encode("utf-8")
+            return b"U" + bytes([len(encoded)]) + encoded
+
+        # Old Slippi clients stored the display name in the UBJSON footer.
+        with self.source.open("ab") as f:
+            f.write(string("metadata") + b"{" + string("players") + b"{" + string("2") + b"{" +
+                    string("names") + b"{" + string("netplay") + b"S" + string("Éclair") + b"}}}}}")
+        mark = sources.scan_library(self.primary, self.db, TEST_CODE)["markers"][0]
+        self.assertEqual((mark["opponent_name"], mark["opponent_code"]), ("Éclair", "RIVAL#4"))
 
     def test_changing_root_and_deleting_file_drops_stale_marks(self):
         original = sources.scan_library(self.nested, self.db)["markers"]
