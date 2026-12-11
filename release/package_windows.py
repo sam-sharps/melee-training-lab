@@ -70,6 +70,7 @@ def main():
         work = Path(temp)
         subprocess.run([
             sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed", "--noupx", "--onedir",
+            "--icon", str(ROOT / "assets" / "app-icon.ico"),
             "--contents-directory", ".", "--name", APP, "--distpath", str(work / "dist"),
             "--workpath", str(work / "build"), "--specpath", str(work),
             *(arg for name in CONTROLLER_ART

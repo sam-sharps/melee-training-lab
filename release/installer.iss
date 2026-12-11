@@ -9,6 +9,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 DisableProgramGroupPage=yes
 DisableDirPage=yes
+SetupIconFile=..\assets\app-icon.ico
 UninstallDisplayIcon={app}\Melee Training Lab.exe
 OutputDir={#Output}
 OutputBaseFilename=MeleeTrainingLab-Setup

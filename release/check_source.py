@@ -34,7 +34,7 @@ def main():
             errors.append(f"Game or personal data: {rel}")
             continue
         data = (ROOT / rel).read_bytes()
-        artwork = rel.parent == Path("assets/gamecube") and rel.name in ART
+        artwork = rel == Path("assets/app-icon.ico") or (rel.parent == Path("assets/gamecube") and rel.name in ART)
         if b"\0" in data and not artwork:
             errors.append(f"Unexpected binary file: {rel}")
         if rel.parts[0] == "engine-src" and rel.suffix in {".h", ".c", ".cpp", ".inc"}:
