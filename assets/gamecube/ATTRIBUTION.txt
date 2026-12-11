@@ -7,3 +7,18 @@ analog stick caps and shortcut glyphs. GameCube is a Nintendo trademark.
 The trainer ships pre-rendered PNG and GIF artwork for its native controls.
 The Windows overlay loads the truecolor controller sheet. Older Tk versions
 load the corresponding transparent GIF.
+
+Windows application and shortcut icon
+
+Gamecube Gamepad by grumbel, from Openclipart. The illustration is in the
+public domain. The Windows icon centers the original drawing on a transparent
+square and includes multiple sizes.
+
+Artist’s page
+https://openclipart.org/detail/25144/gamecube-gamepad
+
+Source SVG from the Openclipart collection in Debian
+https://sources.debian.org/src/openclipart2/2.0%2Bdfsg-1/clipart/grumbel/grumbel_Gamecube_Gamepad.svg/
+
+Collection's public domain dedication
+https://sources.debian.org/src/openclipart2/2.0%2Bdfsg-1/debian/copyright/
