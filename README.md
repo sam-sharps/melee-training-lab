@@ -8,8 +8,10 @@ Here’s a match where I tried to catch an early Falco Phantasm, got hit by his 
 
 https://github.com/user-attachments/assets/48c147fa-93fe-4e29-b1a1-d026f0b6528c
 
-To try it on Windows, run **MeleeTrainingLab-Setup.exe** and point it at your unmodified **US 1.02 Melee ISO**. It finds your Slippi replay folder automatically. You can add others under **Library → Replay folders…**.
+I can also open a whole singles replay, scrub to the spot I want, and play either side. I only mark the moment if I want to come back to it.
 
-In the development build on Windows and Apple Silicon Macs, I can also open a whole replay, scrub to the spot I want, and play either side. I only mark the moment if I want to come back to it. [Build the macOS app](AGENTS.md#build-the-macos-app).
+On Windows, run the installer. On Mac, unzip the download and open **Melee Training Lab**. The first time you open the app, choose your unmodified **US 1.02 Melee ISO**. It finds your Slippi replay folder automatically. You can add others under **Library → Replay folders…**.
 
-[Download for Windows](https://github.com/sam-sharps/melee-training-lab/releases)
+[Download for macOS (Apple Silicon, macOS 27.2 or later)](https://github.com/sam-sharps/melee-training-lab/releases/download/v0.1.0/MeleeTrainingLab-macOS-arm64.zip)
+
+[Download for Windows (64-bit)](https://github.com/sam-sharps/melee-training-lab/releases/download/v0.1.0/MeleeTrainingLab-Setup.exe)
