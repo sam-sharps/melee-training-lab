@@ -343,6 +343,47 @@ class ForkTests(unittest.TestCase):
 
 
 class VariationPickerTests(unittest.TestCase):
+    def test_editing_and_discarding_preserve_header_and_viewport_bounds(self):
+        try:
+            import tkinter as tk
+            from trainer_ui import TrainerApp
+            window = tk.Tk()
+        except (ImportError, RuntimeError) as exc:
+            self.skipTest(str(exc))
+        except tk.TclError as exc:
+            self.skipTest(str(exc))
+        self.addCleanup(window.destroy)
+        window.attributes("-alpha", 0)
+        with TemporaryDirectory() as tmp:
+            lab = LabSession(Path(tmp), scan=False)
+            self.addCleanup(lab.close)
+            with patch("trainer_ui.SessionWorker.start"):
+                ui = TrainerApp(window, lab)
+            window.after_cancel(ui.tick_job)
+            original = dict(lab.make_row("original", "Marth vs. Falco", "Marth", "Falco", "Battlefield", ""),
+                            kind="bookmark", path=str(Path(tmp) / "original.slp"))
+            saved = dict(original, id="child", kind="version", parent_id="original", root_id="original", title="Jump")
+            for row in (original, saved):
+                lab.personal[row["id"]] = row
+                lab.selected_id = row["id"]
+                state = lab.snapshot()
+                engine = dict(situation_id=row["id"], situation=row, running=True, paused=True, frame=0)
+                for width in (900, 1120, 1520):
+                    with self.subTest(row=row["id"], width=width):
+                        window.geometry(f"{width}x740+15000+15000")
+                        baseline = None
+                        for dirty in (False, True, False):
+                            ui.display(dict(state, engine=dict(engine, modified_attempt=dirty)))
+                            window.update_idletasks()
+                            self.assertTrue(ui.practice.winfo_ismapped())
+                            self.assertEqual(bool(ui.version_box.winfo_ismapped()), dirty or row is saved)
+                            bounds = [(w.winfo_rootx(), w.winfo_rooty(), w.winfo_width(), w.winfo_height())
+                                      for w in (ui.match_heading, ui.version_bar, ui.recordings_button, ui.player.canvas)]
+                            if baseline is None:
+                                baseline = bounds
+                            else:
+                                self.assertEqual(bounds, baseline)
+
     def test_stale_deletion_result_preserves_the_newer_practice_switch(self):
         import queue
         try:

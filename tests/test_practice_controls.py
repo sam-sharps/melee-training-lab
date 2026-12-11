@@ -73,6 +73,45 @@ class PracticeControlsTests(unittest.TestCase):
         self.assertEqual(self.pane.screen.winfo_height(), playing_height)
         self.assertFalse(self.pane.feedback.winfo_ismapped())
 
+    def test_play_pause_takeover_and_edits_preserve_viewport_and_button_bounds(self):
+        pane = self.pane
+        transport = pane.pause_button.master
+        shortcuts = pane.frame_button.master
+        fighters = [dict(port=0), dict(port=3)]
+        buttons = (pane.pause_button, pane.speed_button, pane.edits_button, pane.set_start_button,
+                   pane.set_end_button, pane.back_button, pane.step_button, pane.frame_button,
+                   pane.retry_button, *pane.fighters.values(), pane.replay_button, pane.fork_button)
+
+        def bounds():
+            return [(w.winfo_rootx(), w.winfo_rooty(), w.winfo_width(), w.winfo_height())
+                    for w in (pane.screen, pane.clip_timeline, *buttons)]
+
+        # Find the natural width of an unwrapped transport, including its padding.
+        clock = transport.grid_slaves(row=1, column=2)[0]
+        primary_width = (transport.columnconfigure(0, "minsize") + pane.clip_options.winfo_reqwidth()
+                         + clock.winfo_reqwidth() + 5)
+        wrap_at = primary_width + shortcuts.winfo_reqwidth() + 5
+        self.addCleanup(self.root.geometry, self.root.geometry())
+        for width, shortcut_row in ((primary_width - 1, 3), (primary_width + 1, 2),
+                                    (wrap_at - 1, 2), (wrap_at + 1, 1), (wrap_at + 300, 1)):
+            self.root.geometry(f"{width + 310}x520+15000+15000")
+            pane.screen.master.place_configure(width=width)
+            self.app.sidebar.place_configure(x=width)
+            self.show(paused=True, armed_port=0, fighters=fighters)
+            expected = bounds()
+            with self.subTest(width=width):
+                self.assertEqual(pane.screen.winfo_width(), width)
+                self.assertEqual(shortcuts.grid_info()["row"], shortcut_row)
+            for changes in (dict(armed_port=0), dict(paused=True, frame_mode=True),
+                            dict(paused=True, frame_mode=True, takeover=3, modified_attempt=True),
+                            dict(armed_port=3, replay_muted=8), dict(replay_muted=9),
+                            dict(paused=True, armed_port=0)):
+                with self.subTest(width=width, changes=changes):
+                    self.show(fighters=fighters, **changes)
+                    self.assertEqual(bounds(), expected)
+                    for button in buttons:
+                        self.visible_across(button)
+
     def test_start_icon_always_identifies_the_physical_start_action(self):
         p = self.pane
         for paused, frozen, target in ((False, False, p.frame_button), (True, True, p.frame_button),
@@ -118,14 +157,14 @@ class PracticeControlsTests(unittest.TestCase):
         p.replay_menu.invoke(1)
         self.app.send.assert_called_once_with("replay_input", id="recorded", pid=71, port=3, enabled=False)
         self.show(pid=71, armed_port=3, paused=True, replay_muted=8)
-        self.assertEqual(p.replay_button.cget("text"), "Replay inputs · Ice Climbers off")
+        self.assertEqual(p.replay_button.cget("text"), "P4 replay off")
         self.assertTrue(p.replay_inputs[0].get())
         self.assertFalse(p.replay_inputs[3].get())
         self.visible_across(p.replay_button)
         p.replay_menu.invoke(1)
         self.app.send.assert_called_with("replay_input", id="recorded", pid=71, port=3, enabled=True)
         self.show(pid=71, replay_muted=9)
-        self.assertIn("Both off", p.replay_button.cget("text"))
+        self.assertIn("Both replays off", p.replay_button.cget("text"))
         self.assertTrue(p.fighters[0].instate(["!disabled"]))
         self.show(pid=71, seeking=True, replay_muted=0)
         self.assertTrue(p.replay_button.instate(["disabled"]))

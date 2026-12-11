@@ -699,6 +699,14 @@ def bind_panel_scrolling(page, canvas):
             widget.bind("<FocusIn>", reveal, add="+")
 
 
+def reserve_button_text(widget, *labels):
+    """Keep a themed button wide enough for every label it can display."""
+    font = ttk.Style(widget).lookup(widget.winfo_class(), "font") or "TkDefaultFont"
+    def measure(label):
+        return widget.tk.getint(widget.tk.call("font", "measure", font, "-displayof", widget, label))
+    widget.configure(width=math.ceil(max(map(measure, labels)) / max(1, measure("0"))))
+
+
 class PracticePane(ttk.Frame):
     """The interactive match, transport and optional inspector share the library window."""
 
@@ -741,7 +749,7 @@ class PracticePane(ttk.Frame):
             command=lambda: self.transport("toggle_pause"),
             width=7,
         )
-        self.pause_button.grid(row=1, column=0, padx=(0, 8))
+        self.pause_button.grid(row=1, column=0, sticky="nsew", padx=(0, 8))
         self.scale = ttk.Scale(transport, orient="horizontal", takefocus=True)
         self.scale.grid(row=0, column=0, columnspan=5, sticky="ew")
         self.scale.bind("<ButtonPress-1>", self.scrub)
@@ -789,15 +797,26 @@ class PracticePane(ttk.Frame):
                                        compound="left", command=lambda: self.send("framemode"), width=13)
         self.retry_button = ttk.Button(shortcuts, text="Retry", image=self.shortcut_icons["down"],
                                        compound="left", command=lambda: self.send("retry"), width=5)
-        for shortcut in (self.back_button, self.step_button, self.frame_button, self.retry_button):
-            shortcut.pack(side="left", padx=1)
+        for col, shortcut in enumerate((self.back_button, self.step_button, self.frame_button, self.retry_button)):
+            shortcut.grid(row=0, column=col, sticky="nsew", padx=1)
+        # Start moves between the playback and frame-mode buttons. Size both
+        # cells with the icon present so changing its owner cannot reflow the desk.
+        self.pause_button.configure(image=self.shortcut_icons["start"])
+        pause_width = self.pause_button.winfo_reqwidth()
+        transport.columnconfigure(0, minsize=pause_width + 8)
+        transport.rowconfigure(1, minsize=self.pause_button.winfo_reqheight())
+        shortcuts.columnconfigure(2, minsize=self.frame_button.winfo_reqwidth() + 2)
+        shortcuts.rowconfigure(0, minsize=self.frame_button.winfo_reqheight())
+
         def fit_transport(event):
-            # The speed and trim menus retain their minimum width even when Tk
-            # shrinks their grid column. Wrap the frame buttons before those controls collide.
-            required = (self.pause_button.winfo_reqwidth() + clip_options.winfo_reqwidth() +
-                        clock.winfo_reqwidth() + shortcuts.winfo_reqwidth() + 18)
-            narrow = event.width < required
-            shortcuts.grid(row=2 if narrow else 1, column=0 if narrow else 3,
+            primary_width = pause_width + 8 + clip_options.winfo_reqwidth() + clock.winfo_reqwidth() + 5
+            narrow = event.width < primary_width + shortcuts.winfo_reqwidth() + 5
+            # At the minimum window width, even the clip controls alone may
+            # need a dedicated row. Otherwise Tk silently hides the Edits menu.
+            compact = event.width < primary_width
+            clip_options.grid(row=2 if compact else 1, column=0 if compact else 1,
+                              columnspan=5 if compact else 1, sticky="w")
+            shortcuts.grid(row=1 + int(narrow) + int(compact), column=0 if narrow else 3,
                            columnspan=5 if narrow else 2, sticky="e",
                            padx=(4, 0), pady=(3 if narrow else 0, 0))
         transport.bind("<Configure>", fit_transport)
@@ -809,6 +828,7 @@ class PracticePane(ttk.Frame):
         self.control_choice = tk.IntVar(self, value=-1)
         self.replay_inputs = {}
         self.replay_button = ttk.Menubutton(self.choices, text="Replay inputs")
+        reserve_button_text(self.replay_button, "Replay inputs", "Both replays off", *(f"P{p} replay off" for p in range(1, 5)))
         self.replay_menu = tk.Menu(self.replay_button, tearoff=False)
         self.replay_button.configure(menu=self.replay_menu)
         more = ttk.Frame(options)
@@ -854,12 +874,16 @@ class PracticePane(ttk.Frame):
 
         self.fit_controls = fit_controls
         options.bind("<Configure>", fit_controls)
-        self.feedback = ttk.Label(self, style="Dim.TLabel", anchor="w")
-        self.feedback.grid(row=3, column=0, sticky="ew", pady=(4, 0))
+        # Contextual hints and drill scores can span several lines. They
+        # belong in the sidebar's layout, independent of the native viewport.
+        sidebar = self.app.sidebar
+        self.feedback = ttk.Label(sidebar, text="\n", style="CardDim.TLabel", anchor="w", width=1)
+        sidebar.rowconfigure(2, minsize=self.feedback.winfo_reqheight() + 4)
+        self.feedback.grid(row=2, column=0, sticky="ew", pady=(4, 0))
         self.feedback.grid_remove()
+        sidebar.bind("<Configure>", lambda e: self.feedback.configure(wraplength=max(1, e.width - 20)), add="+")
         self.tabs = self.build_tool_notebook(self.tools_panel)
         self.tool_pages = {}
-        self.bind("<Configure>", lambda e: self.feedback.configure(wraplength=max(1, e.width - 6)))
         self.practice_tab = self.tab("Opponent & timing")
         self.record_tab = self.tab("Recordings")
         self.setup_tab = self.tab("Situation")
@@ -1051,6 +1075,7 @@ class PracticePane(ttk.Frame):
                     variable=self.control_choice, value=port,
                     command=lambda p=port: self.choose_control(p),
                 )
+                reserve_button_text(button, f"Play {name} · P{port + 1}", f"Playing {name} · P{port + 1}")
                 self.fighters[port] = button
                 if recorded:
                     enabled = tk.BooleanVar(self, value=True)
@@ -1065,13 +1090,12 @@ class PracticePane(ttk.Frame):
                 if self.replay_inputs[port].get() != plays:
                     self.replay_inputs[port].set(plays)
                 if not plays:
-                    off.append(f"P{port + 1}" if sum(n == name for _, n in participants) > 1 else name)
+                    off.append(port)
         menu_label = "Replay inputs"
         if off:
-            menu_label += " · Both off" if len(off) == 2 else f" · {', '.join(off)} off"
+            menu_label = "Both replays off" if len(off) == 2 else f"P{off[0] + 1} replay off"
         if self.replay_button.cget("text") != menu_label:
             self.replay_button.configure(text=menu_label)
-            relayout = True
         control = engine.get("takeover", -1)
         armed = engine.get("armed_port", -1)
         selected = armed if armed >= 0 else control
@@ -1087,7 +1111,6 @@ class PracticePane(ttk.Frame):
                         if engine.get("paused") else f"Move or press a controller button to play as {name}.")
             if self.fighters[port]["text"] != label:
                 self.fighters[port].configure(text=label)
-                relayout = True
         show_save = self.selected.get("kind") == "version"
         review = self.selected.get("kind") == "replay"
         if review != bool(self.mark_button.winfo_manager()):
@@ -1110,6 +1133,7 @@ class PracticePane(ttk.Frame):
             hint = ""
         if self.feedback["text"] != hint:
             self.feedback.configure(text=hint)
+        if bool(hint) != bool(self.feedback.winfo_manager()):
             self.feedback.grid() if hint else self.feedback.grid_remove()
         frozen = bool(engine.get("frame_mode"))
         paused = self.paused()
@@ -2628,8 +2652,12 @@ class TrainerApp:
         self.version_bar = ttk.Frame(heading)
         self.version_bar.columnconfigure(1, weight=1)
         self.version_bar.grid(row=1, column=0, sticky="ew")
-        self.version_label = ttk.Label(self.version_bar, text="Variation")
-        self.version_label.grid(row=0, column=0, padx=(0, 5))
+        self.version_label = ttk.Label(self.version_bar, text="Unsaved variation · From")
+        # The first edit reveals the source picker and its longer status label.
+        # Reserve its natural width before either widget is shown or hidden.
+        self.version_bar.columnconfigure(0, minsize=self.version_label.winfo_reqwidth() + 5)
+        self.version_label.configure(text="Variation")
+        self.version_label.grid(row=0, column=0, sticky="w", padx=(0, 5))
         self.version_box = ttk.Combobox(self.version_bar, state="readonly", width=19)
         self.version_box.grid(row=0, column=1, sticky="ew")
         self.version_box.bind("<<ComboboxSelected>>", self.choose_version)
@@ -2638,6 +2666,8 @@ class TrainerApp:
         self.rename_id = None
         self.recordings_button = ttk.Button(self.version_bar, text="Pair recordings…", command=self.show_recordings)
         self.recordings_button.grid(row=0, column=2, padx=(4, 0))
+        self.version_bar.rowconfigure(0, minsize=max(self.version_box.winfo_reqheight(),
+                                                     self.recordings_button.winfo_reqheight()))
         self.rename_variation_btn = ttk.Button(self.version_bar, text="Rename…", command=self.rename_variation)
         self.delete_variation_btn = ttk.Button(self.version_bar, text="Delete variation…", command=self.delete)
         self.version_bar.grid_remove()
@@ -2880,17 +2910,21 @@ class TrainerApp:
         if not self.version_ids:
             return
         available = self.match_heading.winfo_width()
-        if self.selected.get("kind") == "version":
-            actions = (self.rename_variation_btn, self.delete_variation_btn)
-            # Grid can narrow the current name before adding a row above the match.
-            min_picker = self.version_box.winfo_reqwidth() * 2 // 3
-            fixed = self.version_label.winfo_reqwidth() + 5
-            fixed += sum(w.winfo_reqwidth() + 4 for w in (self.recordings_button, *actions))
-            stacked = available < fixed + min_picker
-            for col, button in enumerate(actions):
-                button.grid(row=int(stacked), column=(col + 1 if stacked else col + 3),
-                            sticky="e", padx=(4, 0), pady=(2 if stacked else 0, 0))
-        same_row = available >= self.header.winfo_reqwidth() + self.version_bar.winfo_reqwidth() + 18
+        actions = ((self.rename_variation_btn, self.delete_variation_btn)
+                   if self.selected.get("kind") == "version" else ())
+        fixed = self.version_bar.columnconfigure(0, "minsize") + self.recordings_button.winfo_reqwidth() + 4
+        fixed += sum(button.winfo_reqwidth() + 4 for button in actions)
+        picker = self.version_box.winfo_reqwidth()
+        stacked = available < fixed + picker * 2 // 3
+        for col, button in enumerate(actions):
+            button.grid(row=int(stacked), column=(col + 1 if stacked else col + 3),
+                        sticky="e", padx=(4, 0), pady=(2 if stacked else 0, 0))
+
+        # Choose the row from the controls that can be used in this situation.
+        # The currently visible subset changes when a take is edited or cleared.
+        bar_width = fixed + picker
+        same_row = available >= self.header.winfo_reqwidth() + bar_width + 18
+        self.match_heading.columnconfigure(1, minsize=bar_width + 12 if same_row else 0)
         self.version_bar.grid(row=0 if same_row else 1, column=1 if same_row else 0, sticky="ew",
                               padx=(12 if same_row else 0, 0), pady=(0 if same_row else 3, 0))
 
@@ -2900,6 +2934,7 @@ class TrainerApp:
         variation = self.selected.get("kind") == "version"
         if not family:
             self.version_bar.grid_remove()
+            self.match_heading.columnconfigure(1, minsize=0)
             self.version_ids = []
             return
         engine = self.state.get("engine") or {}
@@ -3616,6 +3651,7 @@ class TrainerApp:
             self.practice.grid(row=1, column=0, sticky="ew")
         elif not item:
             self.practice.grid_remove()
+            self.practice.feedback.grid_remove()
             if changed:
                 self.player.reset_picture()
                 self.practice.screen.hide_game("Choose a situation")
