@@ -8,8 +8,10 @@
    xmlns="http://www.w3.org/2000/svg"
    xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
    xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
-   width="675.185"
-   height="478.66144"
+   width="256"
+   height="256"
+   viewBox="0 0 256 256"
+   xmlns:xlink="http://www.w3.org/1999/xlink"
    id="svg2"
    sodipodi:version="0.32"
    inkscape:version="0.46"
@@ -17,6 +19,8 @@
    inkscape:output_extension="org.inkscape.output.svg.inkscape"
    version="1.0"
    style="display:inline">
+  <title>Melee Training Lab</title>
+  <desc>Gamecube Gamepad by grumbel with a mint replay arrow for a cord.</desc>
   <defs
      id="defs4">
     <linearGradient
@@ -211,6 +215,15 @@
       </cc:Work>
     </rdf:RDF>
   </metadata>
+  <g transform="translate(-2 -15)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <defs>
+      <path id="replay-cord" d="M130 91 V75 M113 68 C118 73 124 75 130 75 C146 75 157 65 157 53 C157 40 146 31 132 31 C118 31 108 39 105 52 M100 41 L103 55 L117 51"/>
+    </defs>
+    <use xlink:href="#replay-cord" stroke="#292841" stroke-width="14"/>
+    <use xlink:href="#replay-cord" stroke="#76e9d0" stroke-width="10"/>
+  </g>
+  <!-- The original Gamecube Gamepad layer sits in front of the replay cord. -->
+  <g transform="translate(5 66) scale(0.36435)">
   <g
      inkscape:label="Layer 1"
      inkscape:groupmode="layer"
@@ -488,5 +501,6 @@
        id="path4073"
        style="fill:#6a6a6a;fill-opacity:1;fill-rule:evenodd;stroke:none;stroke-width:2.79166675;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:4;stroke-dasharray:none;stroke-opacity:1"
        sodipodi:type="arc" />
+  </g>
   </g>
 </svg>

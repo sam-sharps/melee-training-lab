@@ -11,8 +11,8 @@ load the corresponding transparent GIF.
 Windows application and shortcut icon
 
 Gamecube Gamepad by grumbel, from Openclipart. The illustration is in the
-public domain. The Windows icon centers the original drawing on a transparent
-square and includes multiple sizes.
+public domain. The Windows icon pairs the original drawing with the mint replay arrow
+from Melee Training Lab.
 
 Artist’s page
 https://openclipart.org/detail/25144/gamecube-gamepad
