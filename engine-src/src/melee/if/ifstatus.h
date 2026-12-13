@@ -7,6 +7,7 @@
 #include <sysdolphin/baselib/forward.h>
 
 /* 2F4910 */ HudIndex* ifStatus_GetHUDInfo(void);
+void ifStatus_RefreshPausedDamage(s32 slot);
 /* 2F4B84 */ void ifStatus_802F4B84(IfDamageState* state, s32 is_stamina);
 /* 2F4EDC */ void ifStatus_802F4EDC(HSD_GObj* gobj);
 /* 2F5B48 */ void ifStatus_802F5B48(HSD_GObj* gobj);

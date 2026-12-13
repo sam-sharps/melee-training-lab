@@ -333,6 +333,32 @@ static inline void ifStatus_UpdateDamageDisplay(IfDamageState* state,
     }
 }
 
+/* Refresh only the digit textures and color. Running the full HUD tick would
+ * advance animations and consume random numbers for damage shake. */
+void ifStatus_RefreshPausedDamage(s32 slot)
+{
+    HudIndex* hud = ifStatus_GetHUDInfo();
+    IfDamageState* state = &hud->players[slot];
+    GXColor color, stamina, normal;
+    if (!state->HUD_parent_entity || state->flags.explode_animation ||
+        Player_GetMoreFlagsBit2(slot)) {
+        return;
+    }
+    state->old_damage = state->damage_percent;
+    state->damage_percent = Player_GetDamage(slot);
+    ifStatus_InitDamageDigits(state, &hud->damage_num_matanims);
+    for (int i = Hundreds; i <= Ones; i++) {
+        HSD_TObjAnimAll(state->jobjs[i]->u.dobj->mobj->tobj);
+    }
+    if (state->damage_percent < 10) {
+        HSD_JObjSetFlagsAll(state->jobjs[Tens], JOBJ_HIDDEN);
+    } else {
+        HSD_JObjClearFlagsAll(state->jobjs[Tens], JOBJ_HIDDEN);
+    }
+    ifStatus_UpdateDamageDisplay(state, state->HUD_parent_entity->hsd_obj,
+                                 &color, &stamina, &normal);
+}
+
 struct ifStatus_802F4EDC_digit_offset {
     f32 value;
 };

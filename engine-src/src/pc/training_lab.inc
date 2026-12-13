@@ -3,6 +3,7 @@
 #include "pc/net_internal.h"
 #include <melee/ft/kinds/ftZelda/forward.h>
 #include <melee/gr/stage.h>
+#include <melee/if/ifstatus.h>
 #include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_timer.h>
 #include <dolphin/dvd.h>
@@ -1171,7 +1172,10 @@ static void lab_command(const char* cmd,int a,int b)
             Player_SetHUDDamage(a,b);
             lab_changed_at(lab.frame,a);
             /* A paused edit has no next tick to refresh the fighter inspector. */
-            if(lab.paused && !lab.poster_job)lab_inspect_live();
+            if(lab.paused && !lab.poster_job){
+                ifStatus_RefreshPausedDamage(a);
+                lab_inspect_live();
+            }
         }
         return;
     }
