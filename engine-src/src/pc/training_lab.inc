@@ -1165,7 +1165,14 @@ static void lab_command(const char* cmd,int a,int b)
     }
     if(!strcmp(cmd,"percent") && a>=0 && a<4 && b>=0 && b<=999 && lab.port_present[a]){
         HSD_GObj* g=fighter_gobj(a,false);
-        if(g){lab.scene_changed=true;GET_FIGHTER(g)->dmg.x1830_percent=(float)b;Player_SetHUDDamage(a,b);lab_changed_at(lab.frame,a);}
+        if(g){
+            lab.scene_changed=true;
+            GET_FIGHTER(g)->dmg.x1830_percent=(float)b;
+            Player_SetHUDDamage(a,b);
+            lab_changed_at(lab.frame,a);
+            /* A paused edit has no next tick to refresh the fighter inspector. */
+            if(lab.paused && !lab.poster_job)lab_inspect_live();
+        }
         return;
     }
     if(!strcmp(cmd,"export")){lab_export();return;}
