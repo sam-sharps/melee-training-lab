@@ -1287,6 +1287,10 @@ class PracticePane(ttk.Frame):
         )
 
     def build_tools(self, panel):
+        # The sidebar supplies this page's size. When both the header and
+        # scrollbar disappear, propagating the canvas's 1x1 request can
+        # leave the home page unmapped after returning from a tool.
+        panel.grid_propagate(False)
         panel.columnconfigure(0, weight=1)
         panel.rowconfigure(1, weight=1)
         self.tool_header = ttk.Frame(panel, style="Card.TFrame")

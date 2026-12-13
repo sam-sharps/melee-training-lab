@@ -55,6 +55,23 @@ class PracticeControlsTests(unittest.TestCase):
                                         lookback_seconds=30, loop=False), catalog={}, slots=[])
         self.show()
 
+    def test_all_tools_returns_to_visible_controls_with_and_without_a_scrollbar(self):
+        self.addCleanup(self.root.geometry, self.root.geometry())
+        self.app.show_panel("tools")
+        p = self.pane
+        for height in (910, 520):
+            self.root.geometry(f"772x{height}+15000+15000")
+            self.pump()
+            for key in p.tool_links:
+                with self.subTest(height=height, tool=key):
+                    p.show_tool(key)
+                    self.pump()
+                    self.assertTrue(p.back_to_tools.winfo_viewable())
+                    p.back_to_tools.invoke()
+                    self.pump()
+                    self.assertTrue(p.input_buttons[0].winfo_viewable())
+                    self.assertTrue(p.tool_pages["home"][1].winfo_viewable())
+
     def pump(self):
         self.root.update_idletasks()
         # Alternate geometry and native window events. Older Aqua Tk produces
