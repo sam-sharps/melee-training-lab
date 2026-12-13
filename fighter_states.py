@@ -322,6 +322,48 @@ class PausedFighter:
     animation_frame: float | None
     hitlag: float | None
     hitstun: float | None
+    state_left: int | None = None
+    animation_left: int | None = None
+    animation_loop: bool = False
+
+    @property
+    def motion_timer(self):
+        # State is the observed transition, including any freezes or cancels.
+        # The animation clock is a fallback, not a promise of actionability.
+        if self.state_left:
+            return 'State', self.state_left
+        if self.animation_left:
+            if self.animation_loop:
+                return 'Loop', self.animation_left
+            if self.action == 'GuardSetOff':
+                return 'Shieldstun', self.animation_left
+            if self.action.startswith('LandingAir') or self.action == 'LandingFallSpecial':
+                return 'Landing lag', self.animation_left
+            if self.action == 'KneeBend':
+                return 'Jump squat', self.animation_left
+            return 'Anim', self.animation_left
+        return None
+
+
+def _remaining(value):
+    try:
+        ticks = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return ticks if ticks > 0 else None
+
+
+def _same_sample(live, recorded):
+    if not recorded:
+        return False
+    try:
+        return (all(str(live[key]) == str(recorded[key]) for key in ('frame', 'port', 'character', 'state'))
+                and all(math.isclose(float(live[key]), float(recorded[key]), abs_tol=.001)
+                        for key in ('action_frame', 'hitlag', 'x', 'y', 'percent', 'stocks',
+                                    'shield', 'facing', 'airborne', 'jumps')
+                        if recorded.get(key) not in (None, '')))
+    except (KeyError, ValueError, TypeError):
+        return False
 
 
 def paused_fighters(engine):
@@ -335,12 +377,27 @@ def paused_fighters(engine):
                if row.get('frame') is not None and str(row['frame']) == str(frame)}
     if len(players) != 2 or any(str(p['port']) not in current for p in players):
         return ()
+    # One player's input can change both futures. Only consult replay timing
+    # if the entire live pair still follows the tape and matches this frame.
+    following = not (engine.get('modified_attempt') or engine.get('recording') or engine.get('replay_muted')
+                     or engine.get('opponent') or any(engine.get(key) not in (None, -1)
+                     for key in ('takeover', 'edited_port', 'fork_port', 'retained_fork_port')))
+    recorded = {str(row.get('port')): row for row in engine.get('source_fighters', ())}
+    diverged = (engine.get('fidelity_report') or {}).get('status') == 'diverged'
+    matched = following and not diverged and all(
+        _same_sample(row, recorded.get(port)) for port, row in current.items()
+    )
     output = []
     for player in players:
         port = player['port']
         row = current[str(port)]
         character = fighter_name(row.get('character'), player['character'])
         motion = motion_name(row.get('state'), character)
+        state_left = _remaining(row.get('state_left')) if following else None
+        if matched and not state_left:
+            state_left = _remaining(recorded[str(port)].get('state_left'))
         output.append(PausedFighter(port, character, motion, frame_count(row.get('action_frame')),
-                                   frame_count(row.get('hitlag')), frame_count(row.get('hitstun'))))
+                                   frame_count(row.get('hitlag')), frame_count(row.get('hitstun')),
+                                   state_left, _remaining(row.get('animation_left')),
+                                   str(row.get('animation_loop')) == '1'))
     return tuple(output)

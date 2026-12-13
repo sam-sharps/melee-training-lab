@@ -188,20 +188,17 @@ class FreezeBadge(tk.Canvas):
 def fit_fighter_cards(width, height):
     """Pin each fighter's readout to the bottom edge of the centered game picture."""
     game_w, game_h = game_view_size(width, height)
-    if game_w < 190 or game_h < 140:
+    pads = fit_cards(width, height)
+    if not pads:
         return ()
-    card_w = min(204, (game_w - 24) * 43 // 100)
-    # Use the side margins for up to half a card so more of the stock HUD stays visible.
-    gutter = (width - game_w) // 2
-    side = max(0, gutter - card_w // 2) + 6
-    # The percent digits begin roughly an eighth of the way into the image.
-    # In tighter windows use the thin strip below them instead of a tall card.
-    strip = side + card_w > gutter + game_w // 9
-    if strip:
-        side = max(6, gutter - 100)
-        card_w = min(310, (width - 2 * side - 8) // 2)
+    # Use the exact same outside edges as the controller cards. A wide
+    # letterbox must never pull either fighter's status into the gutter.
+    left, right = pads
+    side, edge = left[0], right[0] + right[2]
+    strip = game_w < 1650
+    card_w = min(390, (edge - side - 8) // 2) if strip else min(204, game_w // 9 - 6)
     bottom = (height - game_h) // 2 + game_h - 5
-    return ((side, bottom, card_w, strip), (width - side - card_w, bottom, card_w, strip))
+    return ((side, bottom, card_w, strip), (edge - card_w, bottom, card_w, strip))
 
 
 class FighterCard(tk.Canvas):
@@ -219,10 +216,21 @@ class FighterCard(tk.Canvas):
             self.place_forget()
             self.sample = self.geometry = None
 
+    @staticmethod
+    def timers(sample):
+        if timing := sample.motion_timer:
+            label, count = timing
+            yield label, count, "#193d40", "#85e1d4"
+        if sample.hitlag and sample.hitlag > 0:
+            yield "Hitlag", sample.hitlag, "#46382c", "#ffcd87"
+        if sample.hitstun and sample.hitstun > 0:
+            yield "Hitstun", sample.hitstun, "#352c49", "#e0bdff"
+
     def draw_strip(self, sample, width):
-        self.action_font.configure(size=-12)
-        self.caption.configure(size=-11)
-        self.value_font.configure(size=-11)
+        small = width < 280
+        self.action_font.configure(size=-11 if small else -12)
+        self.caption.configure(size=-10 if small else -11)
+        self.value_font.configure(size=-10 if small else -11)
         fields = [[("port", f"P{sample.port + 1}", self.caption, PORT_COLORS[sample.port]),
                    ("fighter", sample.character, self.caption, "#bed0da")],
                   [("action", sample.action, self.action_font, TEXT)]]
@@ -232,15 +240,15 @@ class FighterCard(tk.Canvas):
             fields.append(animation)
         if sample.action in TECH_NAMES:
             fields.append([("tech", TECH_NAMES[sample.action], self.caption, "#bed0da")])
-        for key, count, color in (("Hitlag", sample.hitlag, "#ffcd87"), ("Hitstun", sample.hitstun, "#e0bdff")):
-            if count is not None and count > 0:
-                fields.append([(key.lower(), key, self.caption, color),
-                               (key.lower() + "-remaining", f"{count:g}f", self.value_font, color)])
+        for key, count, _, color in self.timers(sample):
+            tag = key.lower().replace(" ", "-")
+            fields.append([(tag, key, self.caption, color),
+                           (tag + "-remaining", f"{count:g}f", self.value_font, color)])
 
         def field_width(group):
             return sum(font.measure(text) + 2 for _, text, font, _ in group) - 2
 
-        margin, gap = 6, 6
+        margin, gap = (5, 4) if small else (6, 6)
         available = width - 2 * margin
         required = sum(field_width(group) + gap for group in fields) - gap
         if required > available:
@@ -302,16 +310,14 @@ class FighterCard(tk.Canvas):
             label = self.create_text(margin, y, text=TECH_NAMES[sample.action], anchor="nw", width=available,
                                      fill="#bed0da", font=self.caption, tags="tech")
             y = self.bbox(label)[3] + 2
-        for key, count, bg, color in (("Hitlag", sample.hitlag, "#46382c", "#ffcd87"),
-                                      ("Hitstun", sample.hitstun, "#352c49", "#e0bdff")):
-            if count is None or count <= 0:
-                continue
+        for key, count, bg, color in self.timers(sample):
+            tag = key.lower().replace(" ", "-")
             row_h = self.value_font.metrics("linespace") + (2 if compact else 5)
             self.create_rectangle(margin - 2, y, right + 2, y + row_h, fill=bg, outline="")
             self.create_rectangle(margin - 2, y + 1, margin, y + row_h - 1, fill=color, outline="")
             mid = y + row_h // 2
             label_x = margin + 4
-            if width >= 145:
+            if width >= 145 and key in ("Hitlag", "Hitstun"):
                 if key == "Hitlag":
                     for dx in (1, 5):
                         self.create_rectangle(label_x + dx, mid - 4, label_x + dx + 2, mid + 4,
@@ -321,12 +327,12 @@ class FighterCard(tk.Canvas):
                                         label_x + 2, mid + 6, label_x + 9, mid - 2, label_x + 5, mid - 2,
                                         fill=color, outline="")
                 label_x += 13
-            self.create_text(label_x, mid, text=key, anchor="w", font=self.caption, fill=color, tags=key.lower())
+            self.create_text(label_x, mid, text=key, anchor="w", font=self.caption, fill=color, tags=tag)
             remaining = f"{count:g}f left"
             if self.value_font.measure(remaining) + self.caption.measure(key) + label_x + 4 > right:
                 remaining = f"{count:g}f"
             self.create_text(right - 2, mid, text=remaining, anchor="e", fill=TEXT,
-                             font=self.value_font, tags=key.lower() + "-remaining")
+                             font=self.value_font, tags=tag + "-remaining")
             y += row_h + 2
         height = y + (2 if compact else 4)
         self.create_line(0, 0, width, 0, fill="#456071")
@@ -660,7 +666,8 @@ class PadEditor(ttk.Frame):
         self.serial = 0
         self.columnconfigure(0, weight=1)
         self.title = tk.StringVar(self, "Frame inputs")
-        ttk.Label(self, textvariable=self.title, style="Section.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(self, textvariable=self.title, style="Card.TLabel", font=("Segoe UI", 10, "bold"),
+                  width=1, anchor="w").grid(row=0, column=0, sticky="ew")
         self.done_button = ttk.Button(self, text="Done", width=5, command=overlay.close_editor)
         self.done_button.grid(row=0, column=1, sticky="e")
         self.diagram = PadDiagram(self, edit=self.edit)
@@ -791,7 +798,7 @@ class PadEditor(ttk.Frame):
         elif self.literal.get():
             msg = "Tap ←, →, ↓ or Start to set its input. Hold ↓ to restore shortcuts."
         else:
-            msg = "Click a button or drag a stick. Hold ↓ to edit shortcut buttons. ↑ remains taunt."
+            msg = "Click a lit button to release it. Drag either stick or enter its values below the controller."
         self.help.set(msg)
 
     def toggle(self, name):
@@ -892,7 +899,9 @@ class InputOverlay:
 
         self.desk, self.surface = desk, surface
         self.path = desk.session.data / "desk-inputs.json"
-        self.enabled = tk.BooleanVar(desk.root, value=read_json(self.path, {}).get("visible", True))
+        saved = read_json(self.path, {})
+        self.enabled = tk.BooleanVar(desk.root, value=saved.get("visible", True))
+        self.states_enabled = tk.BooleanVar(desk.root, value=saved.get("states", True))
         self.native = NativeCards(surface)
         self.reader = PadTelemetry()
         self.cards = [PadDiagram(surface), PadDiagram(surface)]
@@ -914,11 +923,12 @@ class InputOverlay:
         self.set_enabled()
 
     def set_enabled(self):
-        write_json(self.path, {"visible": self.enabled.get()})
+        write_json(self.path, {"visible": self.enabled.get(), "states": self.states_enabled.get()})
         if not self.enabled.get():
-            self.close_editor()
             self.hide()
-            self.reader.close()
+            if self.port is None:
+                self.reader.close()
+        self.sync_badge()
 
     def hide(self):
         if self.visible:
@@ -946,7 +956,7 @@ class InputOverlay:
         changed = mode != badge.mode
         width, height = surface.winfo_width(), surface.winfo_height()
         badge.show(mode, width, height)
-        states = paused_fighters(engine) if mode else ()
+        states = paused_fighters(engine) if mode and self.states_enabled.get() else ()
         geometry = fit_fighter_cards(width, height) if states else ()
         had_stats = self.fighter_cards[0].sample is not None
         for index, card in enumerate(self.fighter_cards):
@@ -996,8 +1006,10 @@ class InputOverlay:
 
     def open_editor(self, port):
         desk = self.desk
-        if (desk.transition or desk.pending_selection or desk.form is not None or self.last is None
-                or self.last[0] != desk.selected.get("id")):
+        if desk.transition or desk.pending_selection or desk.form is not None:
+            return
+        active = self.source()
+        if not active or port not in dict(active[1]):
             return
         if desk.panel.get() != "inputs":
             self.return_panel = desk.panel.get()
@@ -1009,19 +1021,11 @@ class InputOverlay:
         state = desk.state.get("engine", {})
         if not state.get("paused"):
             desk.send("pause")
-        else:
-            active = self.source()
-            if active:
-                sample, players, _, pid, paused = active
-                if paused and sample.get("pads") and port in dict(players):
-                    previous = sample.get("previous_pads") or sample["pads"]
-                    self.editor.observe(
-                        (self.owner, pid, sample["frame"], port),
-                        dict(players)[port],
-                        sample["pads"][port],
-                        previous[port],
-                        literal=bool(state.get("literal_pad")),
-                    )
+        elif active[4] and active[0].get("pads"):
+            sample, players, _, pid, _ = active
+            previous = sample.get("previous_pads") or sample["pads"]
+            self.editor.observe((self.owner, pid, sample["frame"], port), dict(players)[port],
+                                sample["pads"][port], previous[port], literal=bool(state.get("literal_pad")))
         desk.show_frame_editor()
 
     def source(self):
@@ -1067,7 +1071,7 @@ class InputOverlay:
             if self.port is not None and self.owner != desk.selected.get("id"):
                 self.close_editor()
             if (
-                not self.enabled.get()
+                (not self.enabled.get() and self.port is None)
                 or not self.surface.winfo_ismapped()
                 or not self.surface.visible
                 or desk.form is not None
@@ -1095,6 +1099,9 @@ class InputOverlay:
                     self.editor.observe(key, name, editor_state[2], editor_state[3], editable=paused, literal=literal)
             else:
                 self.editor_state = None
+            if not self.enabled.get():
+                self.hide()
+                return
             geometry = fit_cards(self.surface.winfo_width(), self.surface.winfo_height())
             if not geometry:
                 self.hide()

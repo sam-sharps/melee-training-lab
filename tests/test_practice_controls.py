@@ -1,5 +1,4 @@
 import unittest
-from time import monotonic
 from unittest.mock import Mock
 
 try:
@@ -249,6 +248,7 @@ class PracticeControlsTests(unittest.TestCase):
         self.assertIn("slot 2", p.feedback.cget("text"))
         self.assertEqual(-2, p.control_choice.get())
         p.toggle_tools()
+        p.show_tool("slots")
         self.assertTrue(p.slot_box.instate(["disabled"]))
         p.choose_control(None)
         self.app.send.assert_called_with("control", port=None)
@@ -265,44 +265,99 @@ class PracticeControlsTests(unittest.TestCase):
         self.pump()
         self.app.show_panel.assert_called_with("tools")
         self.assertEqual((p.screen.winfo_width(), p.screen.winfo_height()), game_size)
+        self.assertEqual(p.tool, "home")
+        self.assertEqual(set(p.tool_links), {"opponent", "timing", "slots", "setup", "live", "sync"})
+        self.visible_across(p.box_toggle, p.tool_pages["home"][1])
+        p.tool_links["timing"][0].event_generate("<Button-1>")
+        self.pump()
+        self.assertEqual(p.tool, "timing")
         self.assertTrue(p.timing_widgets["lookback_seconds"][1].winfo_ismapped())
         self.assertFalse(p.timing_widgets["end_offset"][1].winfo_ismapped())
         self.row = dict(self.row, id="drill", kind="drill", path=None)
         self.show(drill_feedback="3 consecutive dash reversals")
         self.assertTrue(p.feedback.winfo_ismapped())
         self.assertIn("3 consecutive", p.feedback.cget("text"))
-        self.assertEqual(p.takeover_label.cget("text"), "Practice as")
+        self.assertEqual(p.takeover_label.cget("text"), "Drill timing")
         self.assertFalse(p.timing_widgets["lookback_seconds"][1].winfo_ismapped())
         self.assertTrue(p.timing_widgets["end_offset"][1].instate(["disabled"]))
         self.state["settings"]["loop"] = True
         self.show()
         self.assertTrue(p.timing_widgets["end_offset"][1].instate(["!disabled"]))
-        for button in (p.reactions_btn, p.timed_btn, p.damage_btn, p.box_toggle):
-            self.visible_across(button, p.tool_pages[p.practice_tab])
-        p.tool_picker.set("Recordings")
-        p.tool_picker.event_generate("<<ComboboxSelected>>")
+        for key, widget in (("timing", p.timed_btn), ("opponent", p.reset_reactions), ("setup", p.damage_btn)):
+            p.show_tool(key)
+            self.pump()
+            self.visible_across(widget, p.tool_pages[key][1])
+        p.back_to_tools.invoke()
         self.pump()
-        self.assertEqual(p.tabs.select(), str(p.record_tab.master.master))
+        self.assertEqual(p.tool, "home")
+        p.show_tool("slots")
+        self.pump()
         for button in (p.rec_btn, p.finish_btn, p.play_slot_btn):
-            self.visible_across(button, p.tool_pages[p.record_tab])
+            self.visible_across(button, p.tool_pages["slots"][1])
         # A short inspector scrolls independently from the game.
         self.app.sidebar.place_configure(height=200, relheight=0)
         self.pump()
-        canvas = p.tool_pages[p.record_tab]
+        canvas = p.tool_pages["slots"][1]
         p.weight_btn.event_generate("<MouseWheel>", delta=-120)
         self.pump()
         self.assertGreater(canvas.yview()[0], 0)
-        p.tabs.select(p.live_tab.master.master)
-        deadline = monotonic() + 2
-        while p.tool_picker.get() != "Live inputs" and monotonic() < deadline:
-            self.pump()
-        self.assertEqual(p.tool_picker.get(), "Live inputs")
+        p.show_tool("live")
+        self.pump()
+        self.assertEqual(p.tool_title.cget("text"), "Fighter data")
         self.show(fighters=[dict(port=0), dict(port=3)])
-        self.assertEqual(p.live.heading("left", "text"), "Captain Falcon · P1")
-        self.assertEqual(p.live.heading("right", "text"), "Ice Climbers · P4")
-        p.tabs.select(p.setup_tab.master.master)
+        self.assertEqual(p.live.grid_slaves(row=0, column=1)[0].cget("text"), "Captain Falcon · P1")
+        self.assertEqual(p.live.grid_slaves(row=0, column=2)[0].cget("text"), "Ice Climbers · P4")
+        p.show_tool("setup")
         self.pump()
         self.assertFalse(p.del_btn.winfo_ismapped())
         p.edit_notes()
         self.app.show_panel.assert_called_with("library")
         self.app.note_editor.focus_set.assert_called_once()
+
+    def test_choose_either_fighter_for_editing_without_controller_overlay(self):
+        p = self.pane
+        self.app.input_overlay.enabled.get.return_value = False
+        p.toggle_tools()
+        self.pump()
+        for button, (port, name) in zip(p.input_buttons, p.fighter_labels):
+            self.visible_across(button, p.tool_pages["home"][1])
+            self.assertIn(name, button["text"])
+            button.invoke()
+            self.app.input_overlay.open_editor.assert_called_with(port)
+        self.app.input_overlay.open_editor.assert_called_with(3)
+        self.show(seeking=True)
+        self.assertTrue(all(b.instate(["disabled"]) for b in p.input_buttons))
+
+    def test_timed_restart_uses_exact_playhead_and_confirms_discarding_edits(self):
+        p = self.pane
+        self.show(pid=24, paused=True)
+        p.toggle_tools()
+        p.show_tool("timing")
+        p.clip_timeline.set_position(583)
+        p.set_gate.invoke()
+        self.app.send.assert_called_with("settings", takeover_offset=(583 - 900) / 60)
+        p.clear_gate.invoke()
+        self.app.send.assert_called_with("settings", takeover_offset=-6.0)
+        self.app.send.reset_mock()
+        self.show(pid=24, paused=True, modified_attempt=True)
+        p.timed_btn.invoke()
+        self.app.send.assert_not_called()
+        self.app.confirm.call_args.args[-1]()
+        self.app.send.assert_called_once_with("practice", target="game", id="recorded", pid=24)
+
+    def test_recorded_responses_show_duration_and_skip_zero_weight_slots(self):
+        p = self.pane
+        self.state.update(slots=[2], slot_frames={2: 60}, weights={"2": 0})
+        self.state["settings"].update(slot=2)
+        self.show(pid=24)
+        p.toggle_tools()
+        p.show_tool("slots")
+        self.assertIn("60f", p.slot_summary.cget("text"))
+        self.assertTrue(p.random_btn.instate(["disabled"]))
+        self.assertTrue(p.play_slot_btn.instate(["!disabled"]))
+        self.state["weights"]["2"] = 1
+        self.show(pid=24)
+        self.assertTrue(p.random_btn.instate(["!disabled"]))
+        p.random_btn.invoke()
+        self.assertEqual(self.app.send.call_args_list[-2].kwargs, {"opponent_mode": "random"})
+        self.app.send.assert_called_with("practice", target="game", id="recorded", pid=24)

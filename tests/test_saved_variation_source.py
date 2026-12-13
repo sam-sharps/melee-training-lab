@@ -114,6 +114,72 @@ class SavedVariationSourceTests(unittest.TestCase):
     def test_original_reopens_its_recording_after_saving_and_deleting_its_last_variation(self):
         self.save_and_delete_child(self.original)
 
+    def test_changing_corrections_reloads_paused_on_the_same_edit_and_player(self):
+        lab = self.lab
+        source = self.tape()
+        self.edit(self.original, 2, 0x100, self.original["marker"])
+        lab.engine.last_status.update(replay_muted=4, frame_mode=True)
+        lab.engine.proc = Mock(pid=9)
+        lab.edit_settings(dict(resync=False))
+        before = lab.status()
+        self.assertTrue(before["resync_active"])
+        lab.command("reload_corrections", id=self.original["id"], pid=9)
+        self.assertFalse(lab.status()["resync_active"])
+        self.assertTrue(lab.from_branch)
+        self.assertTrue(lab.arrival["paused"])
+        self.assertTrue(lab.arrival["frame_mode"])
+        self.assertEqual(lab.arrival["frame"], self.original["marker"])
+        self.assertEqual(lab.arrival["control"], 2)
+        self.assertEqual(lab.arrival["_replay_muted"], 4)
+        self.assertNotEqual(source, self.tape())
+        self.assertEqual((lab.active[1] / "timeline.bin").read_bytes(), source)
+        lab.finish_arrival()
+        lab.command("practice", target="game")
+        self.assertEqual(self.tape(), source)
+        self.assertEqual(lab.arrival["armed_port"], 2)
+        self.assertFalse(lab.from_branch)
+        self.assertNotIn("branch", lab.workspace.get(self.original, "practice"))
+
+    def test_corrections_cannot_discard_an_edit_if_capture_fails(self):
+        lab = self.lab
+        self.edit(self.original, 1, 0x100, self.original["marker"])
+        directory = lab.engine.directory
+        lab.edit_settings(dict(resync=False))
+        with patch.object(lab.workspace, "capture", side_effect=OSError("Disk full")):
+            with self.assertRaises(OSError):
+                lab.command("reload_corrections")
+        self.assertEqual(lab.engine.directory, directory)
+        self.assertTrue(lab.branch_modified)
+        self.assertTrue(lab.last_assist)
+
+    def test_share_from_a_nested_variation_preserves_saved_fighter_inputs_not_live_drafts(self):
+        self.lab.engine.proc = Mock(pid=123)
+        root = self.original
+        self.lab.command("notes", id=root["id"], text="Edgeguard\nWatch player two.")
+        self.lab.store_settings(root, {"speed": 50})
+        self.edit(root, 2, 0x100, root["marker"])
+        first = self.lab.save_version(root, "Early recovery")
+        self.edit(self.lab.personal[first], 1, 0x200, root["marker"] + 1)
+        second = self.lab.save_version(self.lab.personal[first], "Solution")
+        self.edit(self.lab.personal[second], 2, 0x400, root["marker"] + 2)
+        expected = [v["recordings"] for v in self.lab.recording_matrix(root)["versions"]]
+        path = self.profile.parent / "Edgeguard.mtlab"
+        self.assertEqual(self.lab.command("export_situation", id=second, path=path)["exported_count"], 3)
+        self.replay.unlink()
+        recipient = LabSession(self.profile.parent / "friend", scan=False)
+        self.addCleanup(recipient.close)
+        recipient.command("open_replay", path=path)
+        selected = recipient.selection()
+        family = recipient.version_family(recipient.all_rows(), selected)
+        self.assertEqual([r["title"] for r in family], ["Edgeguard", "Early recovery", "Solution"])
+        self.assertEqual(selected["parent_id"], family[1]["id"])
+        self.assertEqual(selected["root_id"], family[0]["id"])
+        self.assertEqual(recipient.settings_for(family[0])["speed"], 50)
+        self.assertEqual([v["recordings"] for v in recipient.recording_matrix(selected)["versions"]], expected)
+        self.assertFalse(recipient.remove_saved(selected["id"], expected_kind="version"))
+        self.assertEqual(len(recipient.personal), 2)
+        self.assertIn(second, self.lab.personal)
+
     def test_retry_after_restart_uses_the_named_recording_and_retires_its_draft(self):
         row = self.original
         expected = self.tape()

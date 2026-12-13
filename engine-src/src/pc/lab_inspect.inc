@@ -1,7 +1,54 @@
 /* An independent, live observation stream. This includes manual inputs and
  * retries; observed.csv is reserved for untouched replay verification. */
+#include <melee/ft/ftanim.h>
+
 static bool lab_boxes_enabled;
 static FILE* lab_live_stream;
+
+/* Each tape owns its own future, including saved variations for which the
+ * original replay is no longer evidence. Remember transitions encountered
+ * during ordinary playback and renderless preloads, outside rollback memory. */
+static uint32_t (*lab_motion_history)[4];
+
+static uint32_t lab_motion_key(const Fighter* fp)
+{
+    return ((uint32_t)(fp->kind + 1) << 16) | (uint16_t)fp->motion_id;
+}
+
+static int lab_motion_left(const Fighter* fp, int port)
+{
+    size_t index = (size_t)(lab.frame - lab.first);
+    if (!lab_motion_history || !lab.pristine || index >= lab.count) return 0;
+    uint32_t motion = lab_motion_key(fp);
+    if (lab_motion_history[index][port] != motion) return 0;
+    for (size_t i = index + 1; i < lab.count; ++i) {
+        uint32_t next = lab_motion_history[i][port];
+        if (!next) break;
+        if (next != motion) return (int)(i - index);
+    }
+    return 0;  /* A gap or the end of a recording is not a state change. */
+}
+
+/* Project the animation clock at its current rate. Hitlag suspends this
+ * clock. Inputs, collisions and rate changes can end a motion earlier. */
+static int lab_animation_left(HSD_GObj* g, const Fighter* fp)
+{
+    if (fp->anim_id < 0 || fp->frame_speed_mul <= 0) return 0;
+    float end = ftAnim_8006F484(g);
+    if (fp->motion_id == ftCo_MS_KneeBend) {
+        float startup = lab_float((const uint8_t*)&fp->co_attrs + offsetof(ftCo_DatAttrs, jump_startup_time));
+        if (startup < end) end = startup;
+    }
+    /* Match the float additions in HSD_AObjInterpretAnim, including
+     * fractional landing-lag and shieldstun rates at an integer boundary. */
+    float frame = fp->cur_anim_frame;
+    if (!(end > frame)) return 0;
+    for (int ticks = 1; ticks <= 4096; ++ticks) {
+        frame += fp->frame_speed_mul;
+        if (frame >= end) return ticks;
+    }
+    return 0;
+}
 
 static void lab_inspect_boxes(int on)
 {
@@ -23,7 +70,8 @@ static void lab_inspect_live(void)
         lab_live_stream = lab_file("live.csv", "wb");
         if (!lab_live_stream) return;
         fputs("frame,port,character,state,x,y,facing,percent,stocks,action_frame,airborne,jumps,shield,hitlag,"
-              "l_cancel,intangibility,iasa,buttons,stick_x,stick_y,cstick_x,cstick_y,trigger_l,trigger_r,active_hitboxes,reflections,hitstun\n",
+              "l_cancel,intangibility,iasa,buttons,stick_x,stick_y,cstick_x,cstick_y,trigger_l,trigger_r,active_hitboxes,reflections,hitstun,"
+              "animation_left,animation_loop,state_left\n",
               lab_live_stream);
     }
     for (int p = 0; p < 4; ++p) {
@@ -40,14 +88,15 @@ static void lab_inspect_live(void)
         const int lcancel = landing_air((uint16_t)fp->motion_id)
             ? (fp->x67F < lab_lcancel_window() ? 1 : 2) : 0;
         fprintf(lab_live_stream,
-                "%d,%d,%d,%d,%.9g,%.9g,%d,%.9g,%d,%.9g,%d,%d,%.9g,%.9g,%d,%d,%d,%u,%d,%d,%d,%d,%u,%u,%u,%u,%.9g\n",
+                "%d,%d,%d,%d,%.9g,%.9g,%d,%.9g,%d,%.9g,%d,%d,%.9g,%.9g,%d,%d,%d,%u,%d,%d,%d,%d,%u,%u,%u,%u,%.9g,%d,%d,%d\n",
                 lab.frame,p,fp->kind,fp->motion_id,fp->cur_pos.x,fp->cur_pos.y,
                 (int)fp->facing_dir,fp->dmg.x1830_percent,Player_GetStocks(p),
                 fp->cur_anim_frame,fp->ground_or_air == GA_Air,
                 lab_jumps(fp),fp->shield_health,
                 fp->dmg.x195c_hitlag_frames,lcancel,fp->x1990,(int)fp->allow_interrupt,
                 (unsigned)pad.buttons,pad.x,pad.y,pad.cx,pad.cy,pad.l,pad.r,hits,lab.reflections[p],
-                fp->x221C_b6 ? fp->mv.co.damage.x0 : 0.0f);
+                fp->x221C_b6 ? fp->mv.co.damage.x0 : 0.0f,
+                lab_animation_left(g, fp), fp->x594.x0.x594_b1_loop, lab_motion_left(fp, p));
     }
     /* The desktop inspector and one-frame step must see a completed frame immediately. */
     fflush(lab_live_stream);

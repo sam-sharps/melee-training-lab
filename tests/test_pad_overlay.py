@@ -119,6 +119,7 @@ class FrameEditorTests(unittest.TestCase):
         self.editor = PadEditor(self.root, self.overlay)
         self.editor.pack()
         self.addCleanup(self.editor.destroy)
+        self.root.update_idletasks()
         self.pump()
         self.key = ("test-replay", 245, 199, 2)
         self.pad = (BUTTONS["L"], -55, 48, 7, -9, 78, 148)
@@ -301,10 +302,8 @@ class FrameEditorTests(unittest.TestCase):
                     self.assertGreaterEqual(y0, 0, (tag, geom))
                     self.assertLessEqual(y1, card.winfo_height(), (tag, geom))
             left = cards[0].winfo_x()
-            self.assertGreaterEqual(left, 6)
-            self.assertLessEqual(left, inputs[0][0])
-            self.assertGreaterEqual(left + cards[0].winfo_width(), inputs[0][0] + cards[0].winfo_width() // 2)
-            self.assertEqual(width - cards[1].winfo_x() - cards[1].winfo_width(), left)
+            self.assertEqual(left, inputs[0][0])
+            self.assertEqual(cards[1].winfo_x() + cards[1].winfo_width(), inputs[1][0] + inputs[1][2])
             self.assertLess(cards[0].winfo_x() + cards[0].winfo_width(), cards[1].winfo_x())
         cards[0].show(PausedFighter(0, "Marth", "PassiveStandF", 4, 0, 0), fit_fighter_cards(800, 600)[0])
         self.assertEqual(cards[0].itemcget("tech", "text"), "Tech roll forward")
@@ -327,6 +326,22 @@ class FrameEditorTests(unittest.TestCase):
                 self.assertIn("Frame frozen", [badge.itemcget(i, "text") for i in badge.find_all() if badge.type(i) == "text"])
         badge.show(None, 803, 420)
         self.assertFalse(badge.place_info())
+
+    def test_action_countdown_fits_beside_both_combat_timers(self):
+        card = FighterCard(self.root)
+        self.addCleanup(card.destroy)
+        sample = PausedFighter(1, "Marth", "DamageFlyTop", 1, 3, 36, state_left=41, animation_left=59)
+        for width, height in ((1500, 738), (940, 520), (568, 376), (330, 180)):
+            card.show(sample, fit_fighter_cards(width, height)[0])
+            self.root.update_idletasks()
+            self.assertIn("41f", card.itemcget("state-remaining", "text"))
+            self.assertFalse(card.find_withtag("anim-remaining"))
+            self.assertGreaterEqual(card.winfo_y(), sum(fit_cards(width, height)[0][1::2]))
+            for key in ("state", "hitlag", "hitstun"):
+                x0, y0, x1, y1 = card.bbox(key + "-remaining")
+                self.assertGreaterEqual(x0, card.bbox(key)[2] - 1)
+                self.assertLessEqual(x1, card.winfo_width())
+                self.assertLessEqual(y1, card.winfo_height())
 
     def test_invalid_axis_never_applies_or_pins_the_editor_to_an_old_frame(self):
         e = self.editor

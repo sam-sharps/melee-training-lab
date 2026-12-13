@@ -17,6 +17,13 @@ OutputBaseFilename=MeleeTrainingLab-Setup
 Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
+ChangesAssociations=yes
+
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\.mtlab"; ValueType: string; ValueData: "MeleeTrainingLab.Situation"; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Classes\MeleeTrainingLab.Situation"; ValueType: string; ValueData: "Training Lab situation"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\MeleeTrainingLab.Situation\DefaultIcon"; ValueType: string; ValueData: "{app}\Training-Lab-Replay.ico"
+Root: HKCU; Subkey: "Software\Classes\MeleeTrainingLab.Situation\shell\open\command"; ValueType: string; ValueData: """{app}\Melee Training Lab.exe"" ""%1"""
 
 [Files]
 Source: "{#Payload}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion

@@ -95,6 +95,44 @@ class LibraryOrganizationTests(unittest.TestCase):
         self.assertTrue(all(final.all_rows()[key]["folder_id"] is None for key in members))
         self.assertEqual(final.all_rows()[child["id"]]["asset"], child["asset"])
 
+    def test_hidden_mark_survives_rescan_and_restart_without_hiding_other_marks(self):
+        games = self.directory / "games"
+        games.mkdir()
+        replay = games / "Game_20260917T130806.slp"
+        game(replay)
+        original = replay.read_bytes()
+        write_json(self.directory / "preferences.json", {"settings": {"replay_dir": str(games), "connect_code": TEST_CODE}})
+        with patch.object(LabSession, "preload_originals"):
+            lab = self.open_library(scan=True)
+            first, second = lab.bookmarks
+            lab.command("select", id=first)
+            lab.command("notes", id=first, text="Check DI")
+            lab.command("create_folder", name="Check later", situation_id=first)
+            lab.personal["child"] = dict(lab.bookmarks[first], id="child", kind="version", parent_id=first, root_id=first)
+            lab.store_rows()
+            lab.command("set_bookmark_hidden", id=first, hidden=True)
+            self.assertEqual(lab.selected_id, first)
+            lab.command("scan")
+            lab.scan_thread.join()
+            self.assertTrue(lab.all_rows()[first]["hidden"])
+            lab.command("select", id="child")
+            lab.close()
+            reopened = self.open_library(scan=True)
+            rows = reopened.all_rows()
+            self.assertTrue(rows[first]["hidden"])
+            self.assertTrue(rows["child"]["hidden"])
+            self.assertFalse(rows[second]["hidden"])
+            self.assertEqual(reopened.selected_id, second)
+            reopened.command("set_bookmark_hidden", id=second, hidden=True)
+            self.assertIsNone(self.open_library(scan=True).selected_id)
+            reopened.command("set_bookmark_hidden", id=first, hidden=False)
+            restored = self.open_library(scan=True)
+            self.assertEqual(restored.selected_id, "child")
+            self.assertFalse(restored.all_rows()["child"]["hidden"])
+            self.assertEqual(restored.all_rows()[first]["notes"], "Check DI")
+            self.assertEqual(restored.all_rows()[first]["folder_id"], rows[first]["folder_id"])
+            self.assertEqual(replay.read_bytes(), original)
+
     def test_invalid_names_stale_rows_and_write_errors_leave_previous_layout_intact(self):
         lab = self.session
         root, child = self.add_family()
@@ -106,6 +144,7 @@ class LibraryOrganizationTests(unittest.TestCase):
             ("rename_folder", {"id": folder, "name": " "}),
             ("move_situation", {"id": child["id"], "folder_id": "missing"}),
             ("rename_situation", {"id": drill, "title": ""}),
+            ("set_bookmark_hidden", {"id": drill, "hidden": True}),
         ):
             with self.subTest(action=action), self.assertRaises(ValueError):
                 lab.command(action, **args)

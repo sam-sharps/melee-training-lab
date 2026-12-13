@@ -97,6 +97,53 @@ class LibraryFilterTests(unittest.TestCase):
         self.pump()
         self.assertEqual(ui.library.set("match", "situation").splitlines()[1], f"{first} vs. {second}")
 
+    def test_all_folders_shows_the_assignment_in_the_row_and_picker(self):
+        ui = self.ui
+        ui.items["marth"].update(custom_title="Shield breaker at the ledge", player="Marth", opponent="Falco",
+                                 player_name="A", opponent_name="B", stage="Battlefield")
+        ui.draw_library()
+        self.pump()
+        ui.update_folder_picker()
+        self.assertIn("✓ Matchups", ui.folder_picker["values"])
+        self.assertEqual(ui.folder_picker.get(), "All folders")
+        title, names, detail = ui.library.set("marth", "situation").splitlines()
+        self.assertIn("[Matchups]", title)
+        self.assertLessEqual(ui.library_font.measure(title), ui.library_name_width)
+        self.assertEqual((names, detail), ("A vs. B", "Battlefield · Marth vs. Falco"))
+        self.assertIn("[Matchups]", ui.library.set("single", "situation"))
+        self.assertNotIn("Matchups", ui.library.set("fox", "situation"))
+        self.pick_folder("folder-a")
+        self.assertEqual(ui.folder_picker.get(), "Matchups")
+        self.assertNotIn("[Matchups]", ui.library.set("marth", "situation"))
+        self.pick_folder(ALL_FOLDERS)
+        ui.search.set("matchups")
+        self.assertEqual(ui.library.get_children(), ("marth", "high", "late", "single"))
+        ui.choose_situation.assert_not_called()
+
+    def test_hidden_family_is_only_listed_in_hidden_and_can_be_restored(self):
+        ui = self.ui
+        ui.fill_organize_menu()
+        ui.organize_menu.invoke("Hide bookmark")
+        ui.send.assert_called_once_with("set_bookmark_hidden", id="marth", hidden=True)
+        for key in ("marth", "high", "late"):
+            ui.items[key]["hidden"] = True
+        ui.draw_library()
+        self.pump()
+        self.assertEqual(ui.library.get_children(), ("fox", "single"))
+        self.pick_type("Saved variations")
+        self.assertEqual(ui.library.get_children(), ("jump",))
+        self.pick_type("Has variations")
+        self.assertEqual(ui.library.get_children(), ("fox",))
+        ui.search.set("late")
+        self.assertFalse(ui.library.get_children())
+        self.pick_type("Hidden")
+        self.assertEqual(ui.library.get_children(), ("marth",))
+        self.assertEqual(ui.library.selection(), ("marth",))
+        ui.fill_organize_menu()
+        ui.organize_menu.invoke("Restore bookmark")
+        ui.send.assert_called_with("set_bookmark_hidden", id="marth", hidden=False)
+        ui.choose_situation.assert_not_called()
+
     def test_bookmark_button_dialog_applies_only_the_chosen_presses(self):
         ui = self.ui
         ui.workspace = ttk.Frame(self.window)

@@ -64,6 +64,7 @@ load_commands = subprocess.check_output(["otool", "-l", *sorted(mach_paths)], te
 minimum_versions = re.findall(r"^\s*minos (\d+(?:\.\d+)*)\s*$", load_commands, re.MULTILINE)
 minimum_macos = max(minimum_versions, key=lambda v: tuple(map(int, v.split("."))))
 document_type = "io.github.project-slippi.replay"
+situation_type = "io.github.sam-sharps.melee-training-lab.situation"
 app = BUNDLE(
     bundle, name=APP + ".app", icon=str(root / "assets/gamecube/controller.png"),
     bundle_identifier="io.github.sam-sharps.melee-training-lab", version=VERSION,
@@ -76,6 +77,15 @@ app = BUNDLE(
             "CFBundleTypeName": "Slippi Replay", "CFBundleTypeRole": "Viewer",
             "LSHandlerRank": "Alternate", "LSItemContentTypes": [document_type],
             "CFBundleTypeExtensions": ["slp"],
+        }, {
+            "CFBundleTypeName": "Training Lab situation", "CFBundleTypeRole": "Editor",
+            "LSHandlerRank": "Owner", "LSItemContentTypes": [situation_type],
+            "CFBundleTypeExtensions": ["mtlab"],
+        }],
+        "UTExportedTypeDeclarations": [{
+            "UTTypeIdentifier": situation_type, "UTTypeDescription": "Training Lab situation",
+            "UTTypeConformsTo": ["public.data"],
+            "UTTypeTagSpecification": {"public.filename-extension": ["mtlab"]},
         }],
         "UTImportedTypeDeclarations": [{
             "UTTypeIdentifier": document_type, "UTTypeDescription": "Slippi Replay",

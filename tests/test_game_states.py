@@ -147,6 +147,61 @@ class HostTapeSwitch(unittest.TestCase):
         self.engine.poll_ack.assert_called_once_with(self.lab.presentation_ack, .045)
         self.assertIsNone(self.lab.arrival)
 
+    def test_restart_with_slot_arms_second_fighter_at_exact_frame_and_keeps_engine(self):
+        lab = self.lab
+        lab.manual = True
+        lab.settings["port"] = 1
+        lab.edit_settings(dict(opponent_mode="recorded", slot=2, takeover_offset=-29/60))
+        self.assertEqual(lab.settings["port"], 1)
+        lab.snapshot = Mock()
+        self.engine.switch_tape = Mock(return_value=dict(frame=240, ready=True, paused=True))
+        lab.command("practice", target="game")
+        self.engine.stop.assert_not_called()
+        self.assertEqual(self.engine.switch_tape.call_args.args[4:6], (1, 240))
+        commands = self.engine.command_batch.call_args.args[0]
+        self.assertEqual([c for c in commands if c[0] in ("arm", "arm_at")], [("arm_at", 1, 571)])
+        self.assertIn(("slot", 2), commands)
+        self.assertIn(("opponent", 5), commands)
+        self.assertEqual(lab.active[3], 571)
+        self.assertTrue(lab.play_on_show)
+        self.assertFalse(lab.workspace.get(self.parent, "practice").get("branch"))
+
+    def test_restart_rejects_invalid_player_stale_selection_and_active_capture(self):
+        for params in ({"id": "gone"}, {"port": 2}, {"port": True}):
+            with self.subTest(params=params), self.assertRaises(ValueError):
+                self.lab.command("practice", **params)
+        self.engine.poll.return_value.update(recording=True)
+        with self.assertRaisesRegex(ValueError, "Finish"):
+            self.lab.command("practice")
+        self.engine.stop.assert_not_called()
+        self.engine.command_batch.assert_not_called()
+
+    def test_ending_a_slot_restores_the_player_and_gate_and_reports_actual_length(self):
+        self.lab.manual = True
+        self.lab.settings["port"] = 1
+        self.engine.proc = Mock(pid=77)
+        state = self.engine.poll.return_value
+        state.update(armed_port=-1, armed_from=455, ack=15, recording=True)
+        capture = self.lab.command("record", port=0)
+        self.assertEqual(capture["engine"]["recording_port"], 0)
+        self.engine.slot_dir = self.lab.slots_dir(self.parent)
+        (self.engine.directory / "slot1.pad").write_bytes(b"MLABSLO1" + (40).to_bytes(4, "little") + bytes(320))
+        state.update(recording=False)
+        finished = self.lab.command("finish_record")
+        self.assertEqual(finished["slots"], [1])
+        self.assertEqual(finished["slot_frames"], {1: 40})
+        self.assertIsNone(self.lab.recording_port)
+        self.assertEqual(self.engine.command_batch.call_args.args[0], [("arm_at", 1, 455)])
+
+    def test_loop_toggle_alone_changes_the_native_drill_end(self):
+        drill = self.lab.builtins["drill-laser-powershield"]
+        self.lab.use_settings(drill)
+        self.lab.active = (drill, *self.lab.active[1:])
+        self.lab.edit_settings(dict(end_offset=4))
+        for enabled, end in ((True, 240), (False, drill["last_frame"])):
+            self.lab.edit_settings(dict(loop=enabled))
+            self.assertIn(("end", end), self.engine.command_batch.call_args.args[0])
+
     def test_switch_restores_each_saved_cursor_within_its_own_trim(self):
         lab = self.lab
         lab.store_settings(self.parent, {"lead_seconds": 2, "end_offset": 0})

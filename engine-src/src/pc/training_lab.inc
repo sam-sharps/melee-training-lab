@@ -1562,6 +1562,8 @@ static int lab_lcancel_window(void)
 
 static void lab_switch_streams(void)
 {
+    free(lab_motion_history);
+    lab_motion_history=NULL;
     if(lab_live_stream){fclose(lab_live_stream);lab_live_stream=NULL;}
     if(lab_pad_stream){fclose(lab_pad_stream);lab_pad_stream=NULL;}
     memset(&lab_pad_report,0,sizeof lab_pad_report);
@@ -1592,9 +1594,13 @@ void pc_lab_observe(uint64_t mask)
         else {lab_stop_recording();lab_message("Recording slot reached the available frame limit");}
     }
     if(lab.observed && lab.pristine && lab.frame>lab.high_observed){
+        if (!lab_motion_history && lab.count && !lab.poster_job)
+            lab_motion_history = calloc(lab.count, sizeof *lab_motion_history);
         for(int p=0;p<4;p++) {
             HSD_GObj* g=fighter_gobj(p,false);if(!g)continue;
             Fighter* fp=GET_FIGHTER(g);if(fp->is_sleeping)continue;
+            if (lab_motion_history && i < lab.count)
+                lab_motion_history[i][p] = lab_motion_key(fp);
             fprintf(lab.observed,"%d,%d,%d,%d,%.9g,%.9g,%.9g,%.9g,%d,%.9g,%d,%d,%.9g,%.9g\n",
                 lab.frame,p,fp->kind,fp->motion_id,fp->cur_pos.x,fp->cur_pos.y,fp->facing_dir,fp->dmg.x1830_percent,
                 Player_GetStocks(p),fp->cur_anim_frame,fp->ground_or_air==GA_Air,lab_jumps(fp),

@@ -13,6 +13,7 @@ dist/
 *.nmsb
 *.slp
 *.slpz
+*.mtlab
 *.sqlite3*
 *.exe
 *.dll

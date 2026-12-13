@@ -122,15 +122,14 @@ class DesktopSwitching(unittest.TestCase):
         ReplayPreview._thumbnail(view, cover=False)
         view._save_poster.assert_called_once_with()
 
-    def test_shortening_practice_allows_zero_end_with_an_old_later_takeover(self):
-        saved = dict(lead_seconds=6, lookback_seconds=30, end_offset=4, takeover_offset=2)
-        view = Mock(selected={"id": "marked-game"}, state={"settings": saved})
-        view.timing = {k: Mock() for k in saved}
-        for key, value in dict(saved, end_offset=0).items():
-            view.timing[key].get.return_value = str(value)
+    def test_preload_never_writes_a_hidden_loop_length_over_a_zero_end_trim(self):
+        saved = dict(lead_seconds=6, lookback_seconds=30, end_offset=0, takeover_offset=0)
+        view = Mock(selected={"id": "marked-game", "asset": "game"}, state={"settings": saved})
+        view.timing = {"lookback_seconds": Mock(), "end_offset": Mock()}
+        view.timing["lookback_seconds"].get.return_value = "20"
         self.assertTrue(PracticePane.apply_timing(view))
-        view.send.assert_called_once_with("settings", lead_seconds=6, lookback_seconds=30,
-                                          end_offset=0, takeover_offset=0)
+        view.send.assert_called_once_with("settings", lookback_seconds=20)
+        view.timing["end_offset"].get.assert_not_called()
 
     def test_practice_trim_during_a_takeover_only_changes_bounds_on_release(self):
         view = Mock(selected={"id": "oreplay", "marker": 600}, pending_trim=None)

@@ -20,7 +20,7 @@ INITIALIZER = re.compile(
 ART = {"controller.png", "controller-legacy.gif", *(
     f"shortcut-{direction}.gif" for direction in ("down", "left", "right", "start", "up")
 )}
-PRIVATE_EXTENSIONS = {".iso", ".gcm", ".rvz", ".dol", ".nmsb", ".dat", ".slp", ".slpz", ".sqlite3"}
+PRIVATE_EXTENSIONS = {".iso", ".gcm", ".rvz", ".dol", ".nmsb", ".dat", ".slp", ".slpz", ".mtlab", ".sqlite3"}
 
 
 def main():

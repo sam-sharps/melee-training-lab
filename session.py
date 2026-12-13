@@ -17,10 +17,11 @@ from pathlib import Path
 import advanced_drills
 import replay_store as slp
 import replay_sources
+import situation_file
 from slippi_setup import discover_slippi
 from audit_status import AuditStatus
 from drills import Feedback, PRESETS
-from frame_inputs import BUTTONS, PAD_BUTTONS, validated_pad
+from frame_inputs import BUTTONS, PAD, PAD_BUTTONS, validated_pad
 from engine_session import Engine, native_display_supported, profile_directory, read_json, write_json
 from game_states import state_directory
 from fighter_recordings import RecordingTape, write_pair
@@ -155,8 +156,47 @@ class FighterReference:
         self.first = end + 1 if end >= 0 else len(self.data)
         header = self.data[:self.first].decode("ascii", errors="replace")
         self.fields = next(csv.reader([header]), [])
+        self._motions = {}
 
-    def get(self, frame, default=None):
+    def _state_left(self, frame, row, offset):
+        """Count to the next recorded transition, never to a gap or the EOF."""
+        port = row["port"]
+        if not port or not row["character"] or not row["state"]:
+            return None
+        cached = self._motions.get(port)
+        if cached:
+            start, through, transition = cached
+            if start <= frame <= through:
+                return transition - frame if transition is not None else None
+        # Only scan the current action. Repeated UI polls and forward steps
+        # within it are constant time, even on a very long recording.
+        who = port.encode("ascii", "replace")
+        motion = (row["character"].encode("ascii", "replace"), row["state"].encode("ascii", "replace"))
+        through, transition = frame, None
+        while offset < len(self.data):
+            end = self.data.find(b"\n", offset)
+            if end < 0:
+                end = len(self.data)
+            fields = self.data[offset:end].rstrip(b"\r").split(b",", 4)
+            offset = end + 1
+            try:
+                next_frame = int(fields[0])
+            except ValueError:
+                break
+            if len(fields) < 4 or next_frame > through + 1:
+                break
+            if fields[1] != who:
+                continue
+            if next_frame != through + 1 or not fields[2].isdigit() or not fields[3].isdigit():
+                break
+            if (fields[2], fields[3]) != motion:
+                transition = through + 1
+                break
+            through += 1
+        self._motions[port] = frame, through, transition
+        return transition - frame if transition is not None else None
+
+    def get(self, frame, default=None, *, timing=False):
         if not self.fields or self.fields[0] != "frame":
             return default
         data = self.data
@@ -187,7 +227,11 @@ class FighterReference:
             low = end + 1
         if not rows:
             return default
-        return list(csv.DictReader(rows, fieldnames=self.fields))
+        result = list(csv.DictReader(rows, fieldnames=self.fields))
+        if timing and self.fields[:4] == ["frame", "port", "character", "state"]:
+            for row in result:
+                row["state_left"] = self._state_left(frame, row, low)
+        return result
 
 
 class LabSession:
@@ -250,6 +294,11 @@ class LabSession:
             self.prefs["situation_settings"] = (
                 {self.selected_id: overrides} if self.selected_id and overrides else {}
             )
+        # Hiding a mark leaves the current game open, but it should not be
+        # automatically reopened the next time the desk starts.
+        previous = self.personal.get(self.selected_id, {})
+        if previous.get("root_id", self.selected_id) in self.library_layout.get("hidden", {}):
+            self.selected_id = None
         initial = self.all_rows().get(self.selected_id)
         if initial:
             self.use_settings(initial)
@@ -323,9 +372,11 @@ class LabSession:
 
     def library_row(self, row):
         identity = row["id"]
+        root = row.get("root_id", identity)
         title = self.library_layout["titles"].get(identity)
         return dict(row, title=title or row["title"], custom_title=title,
-                    folder_id=self.library_layout["membership"].get(row.get("root_id", identity)),
+                    folder_id=self.library_layout["membership"].get(root),
+                    hidden=root in self.library_layout.get("hidden", {}),
                     notes=self.notes.get(identity, row.get("notes", "")))
 
     @staticmethod
@@ -335,6 +386,7 @@ class LabSession:
         row = dict(source, **changes)
         row.pop("custom_title", None)
         row.pop("folder_id", None)
+        row.pop("hidden", None)
         return row
 
     def save_library_layout(self, **changes):
@@ -387,6 +439,17 @@ class LabSession:
         else:
             raise ValueError("This folder is no longer in the library.")
         self.save_library_layout(membership=membership)
+
+    def set_bookmark_hidden(self, identity, hidden):
+        root = self.situation_family_id(identity)
+        marks = self.library_layout.get("hidden", {}).copy()
+        if root not in self.bookmarks and root not in marks:
+            raise ValueError("Choose a match bookmark to hide.")
+        if hidden:
+            marks[root] = True
+        else:
+            marks.pop(root, None)
+        self.save_library_layout(hidden=marks)
 
     def settings_for(self, row):
         if not row:
@@ -457,7 +520,10 @@ class LabSession:
         write_json(self.data / "situations.json", self.personal)
 
     def open_replay(self, path):
+        if Path(path).suffix.lower() == situation_file.EXTENSION:
+            return situation_file.import_situation(self, path)
         asset, setup = slp.import_replay(path, self.data / "authored")
+        situation_file.remember_source(path, self.data / "authored" / asset)
         identity = "replay-" + asset
         if identity not in self.personal:
             player, opponent = setup["players"]
@@ -475,6 +541,12 @@ class LabSession:
             write_json(self.data / "situations.json", personal)
             self.personal = personal
         return identity
+
+    @staticmethod
+    def is_replay_moment(replay, row):
+        # Older standalone copies retained replay_id after gaining their own ID.
+        return (row.get("kind") == "custom" and row.get("replay_id") == replay["id"]
+                and row["id"] == f"moment-{replay['asset']}-{row['marker']}")
 
     def mark_moment(self, identity, frame):
         source = self.personal.get(identity)
@@ -519,7 +591,8 @@ class LabSession:
                 skipped=result["skipped"],
             )
             if self.selected_id not in self.all_rows() and rows and (not provisional or not self.selected_id):
-                self.selected_id = next(iter(rows))
+                hidden = self.library_layout.get("hidden", {})
+                self.selected_id = next((key for key in rows if key not in hidden), None)
             if (self.selected_id in rows and self.settings_id != self.selected_id
                     and not self.engine.running()):
                 self.use_settings(rows[self.selected_id])
@@ -664,9 +737,9 @@ class LabSession:
         # requests, so yield the lock between matches instead of batching them.
         self.preload_cancel.set()
         self.preload_cancel = cancel = threading.Event()
-        rows = sorted(
-            self.bookmarks.values(), key=lambda r: r["id"] != self.selected_id
-        )
+        hidden = self.library_layout.get("hidden", {})
+        rows = sorted((r for r in self.bookmarks.values() if r["id"] not in hidden),
+                      key=lambda r: r["id"] != self.selected_id)
         sources = {}
         for row in rows:
             sources.setdefault(row["path"], row)
@@ -683,7 +756,7 @@ class LabSession:
 
             with self.lock:
                 cache = self.poster_cache
-                candidates = [*rows, *self.personal.values()]
+                candidates = rows + [r for r in self.personal.values() if r.get("root_id") not in hidden]
                 self.awaiting_poster_cache = cache is None
             if cache and native_display_supported() and not cancel.is_set():
                 cache.fill(candidates, cancel)
@@ -752,7 +825,12 @@ class LabSession:
             self.prefs["situation_settings"] = stored
             raise
         if identity == self.settings_id:
+            # The armed fighter can differ from the bookmark's owner. Editing
+            # a slot, speed or another tool must not silently switch players.
+            port = self.settings["port"]
             self.use_settings(row)
+            if "port" not in values and self.active and self.active[0]["id"] == identity:
+                self.settings["port"] = port
 
     def preview_range(self, row):
         timing = self.timing_for(row)
@@ -822,6 +900,25 @@ class LabSession:
 
     def slots_dir(self, row):
         return self.data / "recordings" / row["id"]
+
+    def slot_lengths(self, row):
+        directory = self.slots_dir(row)
+        lengths = {}
+        for slot in range(1, 7):
+            # MLABSLO1 has a 12-byte header followed by one raw pad per frame.
+            # Use stat instead of reading all six streams on every UI poll.
+            try:
+                size = (directory / f"slot{slot}.pad").stat().st_size
+            except OSError:
+                continue
+            frames, remainder = divmod(size - situation_file.SLOT_HEADER.size, PAD.size)
+            if frames > 0 and not remainder:
+                lengths[slot] = frames
+        return lengths
+
+    def weights_for(self, row):
+        overrides = self.prefs.get("weights", {}).get(row.get("id"), {})
+        return {**row.get("slot_weights", {}), **overrides}
 
     def playback_bounds(self, row, settings=None):
         settings = self.settings if settings is None else settings
@@ -980,6 +1077,15 @@ class LabSession:
         running = self.engine.running()
         if self.hosted and running:
             stat = self.recover_restore(stat)
+        if (running and self.active and self.recording_port is not None and stat.get("ready")
+                and not stat.get("recording") and not stat.get("seeking") and not self.arrival):
+            # Finish, a controller retry, a backstep or a scrub can all end a
+            # recording. The native recorder has disarmed the regular player.
+            self.engine.persist_slots()
+            self.recording_port = None
+            if self.manual and stat.get("armed_port", -1) < 0 and stat.get("takeover", -1) < 0:
+                gate = stat.get("armed_from", self.active[4]["first_frame"])
+                stat = self.engine.wait_ack(self.engine.command("arm_at", self.settings["port"], gate))
         if (running and self.arrival and stat.get("ready") and not stat.get("seeking")
                 and stat.get("ack", 0) >= self.presentation_ack):
             arrival = self.arrival
@@ -1041,6 +1147,7 @@ class LabSession:
         )
         if self.active and running:
             result["pid"] = self.engine.proc.pid
+            result["resync_active"] = self.last_assist
             if stat.get("recording"):
                 result["recording_port"] = self.recording_port
             first_edit, _ = self.fork_origin(stat)
@@ -1086,7 +1193,10 @@ class LabSession:
                 if result["fighters"]
                 else stat["frame"]
             )
-            result["source_fighters"] = self.reference.get(live_frame, [])
+            if isinstance(self.reference, FighterReference) and stat.get("paused") and result["presentation_ready"]:
+                result["source_fighters"] = self.reference.get(live_frame, [], timing=True)
+            else:
+                result["source_fighters"] = self.reference.get(live_frame, [])
             result["drill_feedback"] = self.fback.update(self.engine.directory)
         if not running:
             row = self.all_rows().get(self.selected_id)
@@ -1201,14 +1311,9 @@ class LabSession:
             rows = self.all_rows()
             row = rows.get(self.selected_id, {})
             game_row = self.active[0] if self.active and self.engine.running() else row
-            slot_dir = self.slots_dir(game_row) if game_row else None
-            slots = [
-                i
-                for i in range(1, 7)
-                if slot_dir and (slot_dir / f"slot{i}.pad").exists()
-            ]
             saved_practice = self.workspace.get(row, "practice")
             engine = self.status()
+            slot_frames = self.slot_lengths(game_row) if game_row else {}
             active_practice = (
                 engine if self.hosted and engine.get("situation_id") == row.get("id") else {}
             )
@@ -1221,7 +1326,7 @@ class LabSession:
             return dict(
                 situations=list(rows.values()),
                 marked_frames=sorted({r["marker"] for r in self.personal.values()
-                                      if r.get("replay_id") == row["id"] and r["kind"] == "custom"})
+                                      if self.is_replay_moment(row, r)})
                               if row.get("kind") == "replay" else [],
                 library_folders=[{"id": key, "name": name} for key, name in
                                  sorted(self.library_layout["folders"].items(), key=lambda p: p[1].casefold())],
@@ -1240,7 +1345,8 @@ class LabSession:
                 ),
                 scan=dict(self.scan),
                 engine=engine,
-                slots=slots,
+                slots=list(slot_frames),
+                slot_frames=slot_frames,
                 notes=row.get("notes", ""),
                 catalog=dict(
                     fighters=list(slp.CHARACTERS),
@@ -1264,12 +1370,13 @@ class LabSession:
                     if self.active and self.engine.running()
                     else row.get("occupied_ports", [])
                 ),
-                weights=dict(self.prefs.get("weights", {}).get(game_row.get("id"), {})),
+                weights=self.weights_for(game_row),
                 capabilities=dict(modes=list(MODES)),
             )
 
     def init_run(self, row, directory, branch, saved):
         self.last_assist = self.settings["resync"]
+        self.recording_port = None
         self.from_branch = bool(branch)
         self.loaded_branch = saved["branch"] if branch else None
         self.restored_fork = (
@@ -1315,7 +1422,7 @@ class LabSession:
             commands.append(("retrybase", 2 if draft else 1))
         commands.extend(
             ("weight", slot, value)
-            for slot, value in self.prefs.get("weights", {}).get(row["id"], {}).items()
+            for slot, value in self.weights_for(row).items()
         )
         commands.extend([
             ("slot", settings["slot"]),
@@ -1552,6 +1659,7 @@ class LabSession:
         if state.get("recording"):
             self.engine.wait_ack(self.engine.command("stoprecord"))
             self.engine.persist_slots()
+            self.recording_port = None
         # The native command is applied between two ticks. Keep the cursor,
         # pause mode, and both recorded input histories in the same process.
         self.manual = port is not None
@@ -1565,6 +1673,58 @@ class LabSession:
         self.active = (row, directory, reference, settled["frame"] + 1, setup)
         self.handoff_fidelity = ""
         self.handoff_checked = None
+
+    def practice_target(self, params):
+        if not self.active or not self.engine.running():
+            raise ValueError("Open a situation first.")
+        row = self.active[0]
+        if (params.get("id", row["id"]) != row["id"]
+                or ("pid" in params and params["pid"] != self.engine.proc.pid)):
+            raise ValueError("The game changed. Choose the current situation.")
+        state = self.engine.poll()
+        if self.arrival or not state.get("ready") or state.get("seeking"):
+            raise ValueError("Wait for the current frame to load.")
+        if state.get("recording"):
+            raise ValueError("Finish the slot recording first.")
+        return row
+
+    def restart_practice(self, params):
+        """Start a fresh attempt from the clip with the requested input gate."""
+        row = self.practice_target(params)
+        port = params.get("port", self.settings["port"])
+        if type(port) is not int or port not in {p["port"] for p in self.active[4]["players"]}:
+            raise ValueError("Choose a fighter in this match.")
+        if port != self.settings["port"]:
+            self.store_settings(row, {"port": port})
+        start, handoff, _ = self.playback_bounds(row)
+        # Include the player and gate in the arrival itself. A warm switch can
+        # finish synchronously, before the caller gets another chance to arm.
+        position = self.source_position(row, start, None, port)
+        position.update(paused=False, armed_from=handoff, handoff=handoff)
+        self.engine.persist_slots()
+        if not self.switch_running_tape(row, position=position, remember=False):
+            self.engine.stop()
+            self.active = self.arrival = None
+            self.open(False, row, hosted=True, saved=position)
+        # Do not let an older, unsaved take return after the requested restart.
+        self.workspace.update(row, "practice", position)
+
+    def reload_corrections(self, params):
+        row = self.practice_target(params)
+        if not self.hosted or not (row.get("path") or row.get("asset")):
+            raise ValueError("Open a recorded situation to change replay corrections.")
+        if self.last_assist == self.settings["resync"]:
+            return
+        # Corrections change the simulated world, so cached native states from
+        # the other mode cannot be reused. Commit the draft before stopping.
+        self.play_on_show = False
+        state = self.engine.wait_ack(self.engine.command("pause"))
+        if not state.get("paused") or state.get("seeking"):
+            raise ValueError("Pause on the frame to reload.")
+        position = self.save_practice_position(row, self.active[3], state, True)
+        self.engine.stop()
+        self.active = self.arrival = None
+        self.open(False, row, hosted=True, saved=dict(position, _replay_muted=state.get("replay_muted", 0)))
 
     def set_replay_input(self, params):
         if (not self.active or not self.engine.running() or self.active[0]["id"] != params.get("id")
@@ -1614,11 +1774,6 @@ class LabSession:
             else:
                 commands.append(("arm", selected_port))
             self.active = (*self.active[:3], handoff, self.active[4])
-        if "scheduled" in saved:
-            self.manual = True
-            commands.append(("opponent", MODES[self.settings["opponent_mode"]]))
-            commands.extend((name, self.settings[name]) for name in RESPONSES)
-            commands.append(("arm_at", self.settings["port"], saved["scheduled"]))
         if saved.get("frame_mode") and not self.engine.poll().get("frame_mode"):
             commands.append(("framemode",))
         commands.extend(("replayinput", p, 0) for p in range(4)
@@ -2161,10 +2316,11 @@ class LabSession:
             kind = None
         return Feedback(kind, self.settings["port"], preset=kind == row.get("drill"))
 
-    def edit_settings(self, values):
+    @staticmethod
+    def validated_settings(values, *, portable=False):
         normalized = {}
         for name, val in values.items():
-            if name not in DEFAULTS:
+            if name not in DEFAULTS or (portable and name in MACHINE_SETTINGS):
                 raise ValueError("Unknown setting: " + name)
             if name in ("lookback_seconds", "lead_seconds", "takeover_offset", "end_offset"):
                 val = float(val)
@@ -2203,6 +2359,10 @@ class LabSession:
             elif name in ("loop", "boxes", "resync"):
                 val = bool(val)
             normalized[name] = val
+        return normalized
+
+    def edit_settings(self, values):
+        normalized = self.validated_settings(values)
         row = self.all_rows().get(self.settings_id)
         if row and normalized.keys() & {"lead_seconds", "lookback_seconds", "end_offset"}:
             updated = {**self.settings_for(row), **normalized}
@@ -2238,7 +2398,7 @@ class LabSession:
                     c(key, self.settings[key])
             if "opponent_mode" in values and self.manual:
                 c("opponent", MODES[self.settings["opponent_mode"]])
-            if values.keys() & {"lead_seconds", "takeover_offset", "end_offset"}:
+            if values.keys() & {"lead_seconds", "takeover_offset", "end_offset", "loop"}:
                 self.update_practice_bounds(row, anchor="lead_seconds" in values)
             if "port" in values:
                 c("human", self.settings["port"])
@@ -2278,6 +2438,7 @@ class LabSession:
         )
         # A standalone library copy is the root of its own possible variations.
         for key in (
+            "replay_id",
             "root_id",
             "parent_id",
             "fork_frame",
@@ -2721,7 +2882,8 @@ class LabSession:
         if identity == self.selected_id:
             rows = self.all_rows()
             family = self.version_family(rows, removed)
-            self.selected_id = parent or (family[0]["id"] if family else next(iter(rows), None))
+            self.selected_id = parent or (family[0]["id"] if family else next(
+                (key for key, row in rows.items() if not row.get("hidden")), None))
             if self.selected_id and (active_removed or not self.engine.running()):
                 self.use_settings(rows[self.selected_id])
 
@@ -2792,7 +2954,8 @@ class LabSession:
                 # A queued shortcut from the previous selection must not
                 # redirect an invisible startup seek or play past its cue.
                 return self.snapshot()
-            if (action in ("save_version", "save_changes", "save", "percent", "checkpoint", "control", "record")
+            if (action in ("save_version", "save_changes", "save", "percent", "checkpoint", "control", "record",
+                           "practice", "reload_corrections")
                     and self.hosted and self.active and self.engine.running()):
                 self.finish_recorded_retry(self.engine.poll())
             target = None
@@ -2803,6 +2966,9 @@ class LabSession:
             if action == "scan":
                 self.edit_replay_folders(params)
                 self.scan_async()
+            elif action == "export_situation":
+                count = situation_file.export_situation(self, params["id"], params["path"])
+                return dict(self.snapshot(), exported_count=count)
             elif action == "open_replay":
                 return self.command("select", id=self.open_replay(params["path"]))
             elif action == "mark_moment":
@@ -2832,6 +2998,8 @@ class LabSession:
                     return dict(self.snapshot(), created_folder_id=folder)
             elif action == "move_situation":
                 self.move_situation(params["id"], params["folder_id"])
+            elif action == "set_bookmark_hidden":
+                self.set_bookmark_hidden(params["id"], params["hidden"])
             elif action == "clip_range":
                 row = self.all_rows().get(params.get("id", target["id"] if target else self.selected_id))
                 if target and (not row or target["id"] != row["id"]):
@@ -2935,14 +3103,16 @@ class LabSession:
                 self.trim_parked()
                 self.hosted = self.play_on_show = False
                 self.presentation_ack = 0
+            elif action == "reload_corrections":
+                self.reload_corrections(params)
+            elif action == "practice" and self.hosted:
+                self.restart_practice(params)
             elif action in ("practice", "watch"):
                 if self.hosted and self.active:
                     row = target or self.selection()
                     self.engine.stop()
                     self.active = None
                     self.open(False, row, hosted=True)
-                    if action == "practice":
-                        self.arrival["scheduled"] = self.playback_bounds(row)[1]
                 else:
                     self.open(action == "practice", target)
             elif action == "stop":
@@ -2962,12 +3132,12 @@ class LabSession:
                     raise ValueError(
                         "Wait for the game to reach the selected frame before recording."
                     )
-                self.recording_port = int(params.get("port", self.settings["port"]))
-                self.engine.command("recordport", self.recording_port)
+                port = int(params.get("port", self.settings["port"]))
+                self.engine.wait_ack(self.engine.command("recordport", port))
+                self.recording_port = port
                 self.branch_modified = True
             elif action == "finish_record":
                 self.engine.wait_ack(self.engine.command("stoprecord"))
-                self.engine.persist_slots()
             elif action == "edit_port":
                 # Queued panel navigation can arrive after the previous native game closes.
                 if (self.active and self.engine.running() and self.active[0]["id"] == params.get("owner")
@@ -3033,6 +3203,7 @@ class LabSession:
             if self.hosted and action in (
                 "watch",
                 "practice",
+                "reload_corrections",
                 "seek",
                 "retry",
                 "control",
