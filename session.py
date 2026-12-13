@@ -5,6 +5,7 @@ from contextlib import contextmanager, nullcontext
 import hashlib
 import math
 import os
+import secrets
 import shutil
 import struct
 import threading
@@ -114,6 +115,9 @@ DEFAULTS = {
     "end_offset": 3.0,
     "port": 0,
     "opponent_mode": "original",
+    "opponent_tracks": [],
+    "opponent_start": "input",
+    "opponent_frame": 0,
     "slot": 1,
     "loop": False,
     "speed": 100,
@@ -122,6 +126,9 @@ DEFAULTS = {
     "resync": True,
 }
 DEFAULTS.update({name: 0 for name in RESPONSES})
+PLAY_SAVED_INPUTS = {
+    key: DEFAULTS[key] for key in ("opponent_mode", "opponent_tracks", "opponent_start", "opponent_frame", *RESPONSES)
+}
 MACHINE_SETTINGS = {"replay_dir", "replay_dirs", "connect_code", "controller", "bookmark_sequence"}
 # The preview and practice share clip boundaries but offer different playback rates.
 TIMING_KEYS = {
@@ -145,6 +152,20 @@ class PreviewHandoff:
     engine: Engine
     source: tuple
     assist: bool
+
+
+@dataclass(frozen=True)
+class FighterPair:
+    tracks: dict
+    reference: RecordingTape
+    original: RecordingTape | None
+    fork: int | None
+    actor: int
+    donors: dict
+    tapes: dict
+
+    def write(self, directory):
+        return write_pair(directory, self.tracks, self.reference, original_available=self.original is not None)
 
 
 class FighterReference:
@@ -246,6 +267,9 @@ class LabSession:
         self.default_settings = dict(
             defaults, **self.prefs.get("default_settings", self.settings)
         )
+        # A diagnostic choice on one replay must not become a global default.
+        self.default_settings.update(resync=True, **PLAY_SAVED_INPUTS)
+        self.opponent_track_title = ""
         self.personal = read_json(self.data / "situations.json", {})
         self.restore_replay_names()
         self.notes = read_json(self.data / "notes.json", {})
@@ -998,22 +1022,18 @@ class LabSession:
         if self.consumed_retry == key:
             return state
         row = self.active[0]
-        start, _, _ = self.playback_bounds(row)
+        start, gate, _ = self.playback_bounds(row)
         saved = self.source_position(row, start, state.get("takeover"), state.get("armed_port", -1))
         saved.update(paused=not state["retry_resume"], frame_mode=bool(state.get("frame_mode")))
+        saved.update(armed_from=state.get("armed_from", gate), handoff=gate)
         # Remove the durable scratch tape before a later reopen can select it
         # again. The SLP or named variation owns the actual retry inputs.
-        self.workspace.update(row, "practice", saved)
         if state.get("retry_from_draft"):
-            self.engine.persist_slots()
-            position = dict(saved, _replay_muted=state.get("replay_muted", 0))
-            if not self.switch_running_tape(row, position=position, remember=False):
-                self.engine.stop()
-                self.active = self.arrival = None
-                self.open(False, row, hosted=True, saved=position)
+            self.start_opponent_attempt(row, saved, state, retry=True)
             self.consumed_retry = key
             return self.engine.poll()
 
+        self.workspace.update(row, "practice", saved)
         self.branch_modified = False
         self.last_damage.clear()
         self.handoff_checked = None
@@ -1148,6 +1168,7 @@ class LabSession:
         if self.active and running:
             result["pid"] = self.engine.proc.pid
             result["resync_active"] = self.last_assist
+            result["opponent_track_title"] = self.opponent_track_title
             if stat.get("recording"):
                 result["recording_port"] = self.recording_port
             first_edit, _ = self.fork_origin(stat)
@@ -1375,6 +1396,7 @@ class LabSession:
             )
 
     def init_run(self, row, directory, branch, saved):
+        self.opponent_track_title = (saved or {}).get("opponent_track_title", "")
         self.last_assist = self.settings["resync"]
         self.recording_port = None
         self.from_branch = bool(branch)
@@ -1412,24 +1434,43 @@ class LabSession:
         self.last_check = time.monotonic()
         return ref
 
+    def response_commands(self, row, *, draft=None):
+        """A base track spans the match. Only reactions and loops have a trigger."""
+        s = self.settings
+        start, _, end = self.playback_bounds(row)
+        at = 2147483647  # INT_MAX waits for the player's first gameplay input.
+        if s.get("opponent_start") == "clip":
+            at = start + 1
+        elif s.get("opponent_start") == "frame":
+            at = max(start + 1, min(s["opponent_frame"], end))
+        commands = [("opponent", MODES[s["opponent_mode"]]), ("responseat", at)]
+        commands.extend((name, s[name]) for name in RESPONSES)
+        if row.get("path") or row.get("asset"):
+            mixing = bool(s.get("opponent_tracks"))
+            if draft is None:
+                draft = self.from_branch
+            commands.extend([("mixtracks", int(mixing)),
+                             ("retrybase", 2 if mixing or draft else 1)])
+        return commands
+
     def practice_commands(self, row, start, end, practice, *, loop=True, draft=False):
         settings = self.settings
         commands = [
             ("anchor", start), ("end", end), ("loop", int(loop and self.practice_loop(row))),
             ("boxes", int(settings["boxes"])), ("speed", settings["speed"]),
         ]
-        if row.get("path") or row.get("asset"):
+        if not practice and (row.get("path") or row.get("asset")):
             commands.append(("retrybase", 2 if draft else 1))
         commands.extend(
             ("weight", slot, value)
             for slot, value in self.weights_for(row).items()
         )
-        commands.extend([
-            ("slot", settings["slot"]),
-            ("opponent", MODES[settings["opponent_mode"]] if practice else 0),
-        ])
-        commands.extend((name, settings[name] if practice else 0) for name in RESPONSES)
-        if not practice:
+        commands.append(("slot", settings["slot"]))
+        if practice:
+            commands.extend(self.response_commands(row, draft=draft))
+        else:
+            commands.append(("opponent", 0))
+            commands.extend((name, 0) for name in RESPONSES)
             commands.append(("handoff", WATCH_HANDOFF))
         return commands
 
@@ -1657,18 +1698,24 @@ class LabSession:
         if port is not None and port not in [p["port"] for p in setup["players"]]:
             raise ValueError("Choose a fighter who is in this match.")
         if state.get("recording"):
-            self.engine.wait_ack(self.engine.command("stoprecord"))
+            self.engine.wait_ack(self.engine.command("cancelrecord"))
             self.engine.persist_slots()
             self.recording_port = None
         # The native command is applied between two ticks. Keep the cursor,
         # pause mode, and both recorded input histories in the same process.
         self.manual = port is not None
-        commands = [("opponent", MODES[self.settings["opponent_mode"]] if self.manual else 0)]
-        commands.extend((name, self.settings[name] if self.manual else 0) for name in RESPONSES)
-        commands.append(("arm", port) if self.manual else ("disarm",))
+        if self.manual:
+            changed = self.settings["port"] != port
+            self.store_settings(row, {"port": port, **({"opponent_tracks": []} if changed else {})})
+            if changed:
+                self.opponent_track_title = ""
+            commands = self.response_commands(row)
+            gate = state.get("armed_from", row["first_frame"])
+            commands.append(("arm_at", port, gate) if gate > row["first_frame"] else ("arm", port))
+        else:
+            commands = [("opponent", 0), *((name, 0) for name in RESPONSES), ("disarm",)]
         settled = self.engine.wait_ack(self.engine.command_batch(commands))
         if self.manual:
-            self.store_settings(row, {"port": port})
             self.fback = self.feedback_for(row)
         self.active = (row, directory, reference, settled["frame"] + 1, setup)
         self.handoff_fidelity = ""
@@ -1695,17 +1742,31 @@ class LabSession:
         if type(port) is not int or port not in {p["port"] for p in self.active[4]["players"]}:
             raise ValueError("Choose a fighter in this match.")
         if port != self.settings["port"]:
-            self.store_settings(row, {"port": port})
+            self.store_settings(row, {"port": port, "opponent_tracks": []})
         start, handoff, _ = self.playback_bounds(row)
         # Include the player and gate in the arrival itself. A warm switch can
         # finish synchronously, before the caller gets another chance to arm.
         position = self.source_position(row, start, None, port)
         position.update(paused=False, armed_from=handoff, handoff=handoff)
+        self.start_opponent_attempt(row, position, self.engine.poll())
+
+    def start_opponent_attempt(self, row, position, state, *, retry=False):
+        if self.settings.get("opponent_tracks"):
+            try:
+                self.pair_for_practice(row, position)
+            except (OSError, ValueError) as exc:
+                # A D-pad retry is already waiting inside the native process.
+                # Fall back to its own inputs. Keep the user's choices in
+                # case the other recordings are only temporarily unavailable.
+                if not retry:
+                    raise
+                position["opponent_track_title"] = f"Using saved inputs ({exc})"
+        live = dict(position, _replay_muted=state.get("replay_muted", 0))
         self.engine.persist_slots()
-        if not self.switch_running_tape(row, position=position, remember=False):
+        if not self.switch_running_tape(row, position=live, remember=False):
             self.engine.stop()
             self.active = self.arrival = None
-            self.open(False, row, hosted=True, saved=position)
+            self.open(False, row, hosted=True, saved=live)
         # Do not let an older, unsaved take return after the requested restart.
         self.workspace.update(row, "practice", position)
 
@@ -1762,8 +1823,7 @@ class LabSession:
             armed = min(p["port"] for p in self.active[4]["players"])
         self.manual = port is not None or armed >= 0
         if self.manual:
-            commands.append(("opponent", MODES[self.settings["opponent_mode"]]))
-            commands.extend((name, self.settings[name]) for name in RESPONSES)
+            commands.extend(self.response_commands(self.active[0]))
             handoff = saved.get("handoff", saved["frame"] + 1)
             # A saved attempt is now the tape being watched. Reconnect the
             # chosen side without replacing its future with a held/neutral pad.
@@ -2041,6 +2101,8 @@ class LabSession:
             },
         )
         fresh_branch = None
+        if self.opponent_track_title:
+            saved["opponent_track_title"] = self.opponent_track_title
         if self.needs_input_export(status):
             # A final physical input may land after the first status poll but
             # before the park command. Capture the acknowledged boundary.
@@ -2246,6 +2308,7 @@ class LabSession:
             self.restored_fork = warm["origin"]
             self.last_damage = warm["damage"]
             self.loaded_branch = warm["saved"].get("branch")
+            self.opponent_track_title = warm["saved"].get("opponent_track_title", "")
             self.last_assist = self.settings["resync"]
             self.manual = (
                 warm["saved"]["control"] is not None
@@ -2330,6 +2393,19 @@ class LabSession:
                     or (name == "lookback_seconds" and val < 0)
                 ):
                     raise ValueError("Enter a valid duration in seconds.")
+            elif name == "opponent_start":
+                if val not in ("input", "clip", "frame"):
+                    raise ValueError("Choose when the opponent starts responding.")
+            elif name == "opponent_frame":
+                if type(val) is not int or not -123 <= val <= 5_184_000:
+                    raise ValueError("Choose a frame in the replay.")
+            elif name == "opponent_tracks":
+                if not isinstance(val, list) or len(val) > 256 or any(
+                    not isinstance(v, str) or len(v) != 64 or any(c not in "0123456789abcdef" for c in v)
+                    for v in val
+                ):
+                    raise ValueError("Choose saved fighter recordings from this situation.")
+                val = list(dict.fromkeys(val))
             elif name == "bookmark_sequence":
                 val = list(slp.bookmark_sequence(val))
             elif name == "replay_dirs":
@@ -2393,11 +2469,10 @@ class LabSession:
             ):
                 if key in values:
                     c(verb, self.settings[key])
-            for key in RESPONSES.keys() & values.keys():
-                if self.manual:
-                    c(key, self.settings[key])
-            if "opponent_mode" in values and self.manual:
-                c("opponent", MODES[self.settings["opponent_mode"]])
+            if self.manual and (values.keys() & (RESPONSES.keys() | {
+                "opponent_mode", "opponent_start", "opponent_frame", "opponent_tracks"
+            })):
+                self.engine.command_batch(self.response_commands(row))
             if values.keys() & {"lead_seconds", "takeover_offset", "end_offset", "loop"}:
                 self.update_practice_bounds(row, anchor="lead_seconds" in values)
             if "port" in values:
@@ -2408,6 +2483,8 @@ class LabSession:
         changes = []
         if anchor:
             changes.append(("anchor", start))
+        if self.manual and self.settings.get("opponent_start") in ("clip", "frame"):
+            changes.extend(self.response_commands(row))
         changes.append(("end", end))
         # Re-arming can stop a recording or erase a physical input that lands
         # between the status poll and this command. A visual trim only moves
@@ -2492,6 +2569,8 @@ class LabSession:
             row.pop("path", None)
             self.engine.persist_slots()
         row["practice_settings"] = self.copy_practice_settings(source, row)
+        row["practice_settings"]["opponent_tracks"] = []
+        row["slot_weights"] = self.weights_for(source)
         slots = self.slots_dir(source)
         if slots.is_dir():
             shutil.copytree(slots, self.slots_dir(row))
@@ -2549,7 +2628,7 @@ class LabSession:
             number += 1
         return title
 
-    def save_recording_pair(self, source, sources, title):
+    def recording_pair(self, source, sources):
         rows = self.all_rows()
         root_id = source.get("root_id", source["id"])
         if not isinstance(sources, dict) or len(sources) != 2:
@@ -2608,19 +2687,63 @@ class LabSession:
             fork, actor = parent_tape.difference(tracks)
         else:
             fork, actor = None, -1
+        return FighterPair(tracks, reference, original_tape, fork, actor, donors, tapes)
+
+    def pair_for_practice(self, row, position):
+        """Choose a full, frame-aligned track before loading the cue.
+
+        A donor may already have diverged during the invisible lead-in.
+        Use the same pairing and world-state limits as a named variation.
+        Only the private workspace gets a tape, never the saved library.
+        """
+        selected = position["armed_port"]
+        family = self.recording_matrix(row)
+        other = next((p["port"] for p in family["ports"] if p["port"] != selected), None)
+        candidates = {}
+        for donor in family["versions"]:
+            key = donor["recordings"].get(str(other))
+            if key and key in self.settings["opponent_tracks"]:
+                candidates.setdefault(key, donor)
+        if not candidates:
+            # A donor may have been deleted or re-recorded in place. Don't
+            # leave Restart dependent on a choice the user can no longer see.
+            if not any(item["reason"] for item in family["versions"]):
+                self.store_settings(row, {"opponent_tracks": []})
+                position["settings"]["opponent_tracks"] = []
+                return
+            raise ValueError("That recording is no longer available. Choose another opponent recording.")
+        donor = secrets.choice(list(candidates.values()))
+        sources = {selected: row["id"], other: donor["id"]}
+        pair = self.recording_pair(row, sources)
+        if pair.fork is not None:
+            branch = uuid.uuid4().hex
+            directory = self.workspace.root / branch
+            directory.mkdir(parents=True)
+            try:
+                pair.write(directory)
+            except BaseException:
+                shutil.rmtree(directory, ignore_errors=True)
+                raise
+            position.update(branch=branch, fork_frame=pair.fork, fork_port=pair.actor)
+        position["opponent_track_title"] = donor["title"] if donor["id"] != family["root_id"] else "Original"
+
+    def save_recording_pair(self, source, sources, title):
+        rows = self.all_rows()
+        root_id = source.get("root_id", source["id"])
+        pair = self.recording_pair(source, sources)
         # Extend the playable clip only for an option that this fighter
         # contributes. A donor's other fighter might have played much longer.
         contribution = []
-        for port, donor_id in donors.items():
-            donor = tapes[donor_id]
-            if original_tape is None:
+        for port, donor_id in pair.donors.items():
+            donor = pair.tapes[donor_id]
+            if pair.original is None:
                 if rows[donor_id].get("fork_port") == port:
                     contribution.append(rows[donor_id].get("recorded_end", donor.last))
                 continue
-            final_input = tracks[port].differing_frame(original_tape.tracks[port], last=True)
+            final_input = pair.tracks[port].differing_frame(pair.original.tracks[port], last=True)
             if final_input is not None:
-                other = next(p for p in tracks if p != port)
-                if donor.tracks[other].identity == original_tape.tracks[other].identity:
+                other = next(p for p in pair.tracks if p != port)
+                if donor.tracks[other].identity == pair.original.tracks[other].identity:
                     final_input = max(final_input, rows[donor_id].get("recorded_end", final_input))
                 contribution.append(final_input)
         title = self.version_title(source, title.strip())
@@ -2628,17 +2751,18 @@ class LabSession:
         dest = self.data / "authored" / identity
         dest.mkdir(parents=True)
         try:
-            first, end = write_pair(dest, tracks, reference, original_available=original_tape is not None)
-            setup = dict(reference.setup, first_frame=first, last_frame=end)
+            first, end = pair.write(dest)
+            setup = dict(pair.reference.setup, first_frame=first, last_frame=end)
             write_json(dest / "setup.json", setup)
             recorded_end = max(contribution, default=source["marker"])
             row = self.copy_situation(source, id=identity, asset=identity, kind="version", title=title, date=now(),
-                       root_id=root_id, parent_id=source["id"], fork_frame=fork, fork_port=actor,
+                       root_id=root_id, parent_id=source["id"], fork_frame=pair.fork, fork_port=pair.actor,
                        recorded_end=min(end, max(first, recorded_end)), marker=min(end, max(first, source["marker"])),
                        first_frame=first, last_frame=end)
             row.pop("path", None)
             row["practice_settings"] = self.copy_practice_settings(source, row)
-            row["practice_settings"].update(opponent_mode="original", **{k: 0 for k in RESPONSES})
+            row["slot_weights"] = self.weights_for(source)
+            row["practice_settings"].update(PLAY_SAVED_INPUTS)
             if contribution:
                 timing = row["practice_settings"]
                 timing["end_offset"] = max(timing["end_offset"], (row["recorded_end"] - row["marker"]) / 60)
@@ -2673,7 +2797,7 @@ class LabSession:
                 # previous asset still identifies that hard link until publication.
                 self.recover_published_draft(parent, [source])
         if state.get("recording"):
-            self.engine.wait_ack(self.engine.command("stoprecord"))
+            self.engine.wait_ack(self.engine.command("cancelrecord"))
             self.engine.persist_slots()
         use_hold = self.supports_tape_switch()
         paused = self.engine.wait_ack(self.engine.command("holdtape", 1) if use_hold else self.engine.command("pause"))
@@ -2713,8 +2837,8 @@ class LabSession:
             if replace and source.get("fork_frame") is not None and (fork is None or source["fork_frame"] <= fork):
                 row["fork_frame"], row["fork_port"] = source["fork_frame"], source.get("fork_port", -1)
             row["practice_settings"] = self.copy_practice_settings(source, row)
-            if not replace:
-                row["practice_settings"].update(opponent_mode="original", **{k: 0 for k in RESPONSES})
+            row["slot_weights"] = self.weights_for(source)
+            row["practice_settings"].update(PLAY_SAVED_INPUTS)
             if fork is not None and not replace:
                 timing = row["practice_settings"]
                 timing["end_offset"] = max(timing["end_offset"], (last - row["marker"]) / 60)
@@ -2723,8 +2847,10 @@ class LabSession:
                 shutil.copytree(slots, self.slots_dir(row))
             personal = {**self.personal, identity: row}
             position = self.source_position(row if replace else source, last, status.get("takeover"), status.get("armed_port", -1))
-            if replace and status.get("frame_mode"):
-                position["frame_mode"] = True
+            if replace:
+                position["settings"].update(PLAY_SAVED_INPUTS)
+                if status.get("frame_mode"):
+                    position["frame_mode"] = True
             self.workspace.publish_variation(
                 source, position, identity, lambda: write_json(self.data / "situations.json", personal),
                 replacement=row if replace else None,
@@ -2742,6 +2868,9 @@ class LabSession:
             raise
         try:
             if replace:
+                # Explicit sidebar choices outrank the catalog and playhead.
+                # Once committed, replay the recorded outcome, including RNG.
+                self.store_settings(row, PLAY_SAVED_INPUTS)
                 live_position = dict(position, _replay_muted=status.get("replay_muted", 0))
                 if not self.switch_running_tape(row, position=live_position, remember=False):
                     self.active = self.arrival = self.restore_request = None
@@ -3032,11 +3161,11 @@ class LabSession:
                 if not title:
                     raise ValueError("Give this situation a name.")
                 self.keep(title, params.get("notes", ""), target)
-            elif action in ("recording_matrix", "pair_recordings"):
+            elif action in ("recording_matrix", "opponent_matrix", "pair_recordings"):
                 if params.get("id") != self.selected_id:
                     raise ValueError("The selected situation has changed.")
                 row = self.selection()
-                if action == "recording_matrix":
+                if action in ("recording_matrix", "opponent_matrix"):
                     self.recording_matrix(row)
                 else:
                     frame = params.get("frame")
@@ -3136,8 +3265,21 @@ class LabSession:
                 self.engine.wait_ack(self.engine.command("recordport", port))
                 self.recording_port = port
                 self.branch_modified = True
-            elif action == "finish_record":
-                self.engine.wait_ack(self.engine.command("stoprecord"))
+            elif action in ("finish_record", "cancel_record"):
+                self.engine.wait_ack(self.engine.command("stoprecord" if action == "finish_record" else "cancelrecord"))
+            elif action == "clear_slot":
+                self.practice_target(params)
+                slot = params["slot"]
+                if type(slot) is not int or slot not in range(1, 7):
+                    raise ValueError("Choose a loop from 1 to 6.")
+                before = self.engine.poll()
+                self.engine.wait_ack(self.engine.command("clearslot", slot))
+                self.engine.persist_slots()
+                mode = self.settings["opponent_mode"]
+                if (mode == "recorded" and self.settings["slot"] == slot
+                        or mode == "random" and (before.get("response_slot") == slot or
+                                                not self.slot_lengths(self.active[0]))):
+                    self.edit_settings({"opponent_mode": "original"})
             elif action == "edit_port":
                 # Queued panel navigation can arrive after the previous native game closes.
                 if (self.active and self.engine.running() and self.active[0]["id"] == params.get("owner")

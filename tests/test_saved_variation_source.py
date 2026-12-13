@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from engine_session import Engine, write_json
+from fighter_recordings import RecordingTape
 from replay_store import scan_library
 from session import LabSession
 from situation_workspace import PAD_HEADER, STREAMS
@@ -163,6 +164,9 @@ class SavedVariationSourceTests(unittest.TestCase):
         second = self.lab.save_version(self.lab.personal[first], "Solution")
         self.edit(self.lab.personal[second], 2, 0x400, root["marker"] + 2)
         expected = [v["recordings"] for v in self.lab.recording_matrix(root)["versions"]]
+        pool = list(dict.fromkeys(version["2"] for version in expected))
+        self.lab.store_settings(root, dict(port=1, opponent_tracks=pool, opponent_start="frame",
+                                           opponent_frame=root["marker"], tech_response=4))
         path = self.profile.parent / "Edgeguard.mtlab"
         self.assertEqual(self.lab.command("export_situation", id=second, path=path)["exported_count"], 3)
         self.replay.unlink()
@@ -175,10 +179,72 @@ class SavedVariationSourceTests(unittest.TestCase):
         self.assertEqual(selected["parent_id"], family[1]["id"])
         self.assertEqual(selected["root_id"], family[0]["id"])
         self.assertEqual(recipient.settings_for(family[0])["speed"], 50)
+        options = recipient.settings_for(family[0])
+        self.assertEqual(options["opponent_tracks"], pool)
+        self.assertEqual(options["opponent_start"], "frame")
+        self.assertEqual(options["opponent_frame"], root["marker"])
+        self.assertEqual(options["tech_response"], 4)
         self.assertEqual([v["recordings"] for v in recipient.recording_matrix(selected)["versions"]], expected)
         self.assertFalse(recipient.remove_saved(selected["id"], expected_kind="version"))
         self.assertEqual(len(recipient.personal), 2)
         self.assertIn(second, self.lab.personal)
+
+    def test_opponent_mix_draws_once_per_unique_track_and_retires_the_old_draft(self):
+        lab, row = self.lab, self.original
+        canonical = self.tape()
+        self.edit(row, 2, 0x100, row["marker"])
+        first = lab.save_version(row, "Jump")
+        self.edit(lab.personal[first], 1, 0x200, row["marker"] + 1)
+        lab.save_version(lab.personal[first], "Cover jump")
+        lab.open_version(row["id"], practice=True)
+        lab.arrival = None
+        versions = lab.recording_matrix(row)["versions"]
+        pool = list(dict.fromkeys(v["recordings"]["2"] for v in versions))
+        self.assertEqual(len(pool), 2)
+        lab.store_settings(row, dict(port=1, opponent_tracks=pool))
+        lab.engine.last_status.update(replay_muted=2)
+        with patch("session.secrets.choice", side_effect=lambda options: options[-1]) as draw:
+            lab.restart_practice({})
+            self.assertEqual(len(draw.call_args.args[0]), 2)
+        self.assertEqual(lab.arrival["_replay_muted"], 2)
+        self.assertEqual(lab.opponent_track_title, "Jump")
+        active = RecordingTape(lab.engine.directory, lab.active[4])
+        self.assertEqual(active.tracks[1].identity, versions[0]["recordings"]["1"])
+        self.assertEqual(active.tracks[2].identity, pool[1])
+        draft = lab.workspace.branch(lab.workspace.get(row, "practice"))
+        self.assertTrue(draft.exists())
+        with patch("session.secrets.choice", side_effect=lambda options: options[0]):
+            lab.finish_recorded_retry(dict(lab.engine.poll(), retry_event=1, retry_from_draft=True,
+                                           retry_resume=False, armed_port=1))
+        self.assertFalse(draft.exists())
+        self.assertEqual(lab.opponent_track_title, "Original")
+        self.assertEqual(self.tape(), canonical)
+        self.assertEqual(len(lab.personal), 2)
+
+    def test_save_changes_replays_the_result_without_applying_another_response(self):
+        lab, row = self.lab, self.original
+        self.edit(row, 1, 0x100, row["marker"])
+        lab.store_settings(row, dict(opponent_mode="random", di=6, opponent_start="clip"))
+        child = lab.save_version(row, "Solution")
+        self.assertEqual(lab.settings_for(row)["di"], 6)
+        self.assertEqual(lab.settings_for(lab.personal[child])["di"], 0)
+        lab.edit_settings(dict(opponent_mode="shield", opponent_start="frame", opponent_frame=row["marker"],
+                               tech_response=4, opponent_tracks=["a" * 64]))
+        self.edit(lab.personal[child], 2, 0x40, row["marker"] + 1)
+        lab.save_version(lab.personal[child], "", replace=True)
+        self.restart()
+        saved = self.lab.settings_for(self.lab.personal[child])
+        self.assertEqual(saved["opponent_tracks"], [])
+        self.assertEqual(saved["opponent_mode"], "original")
+        self.assertEqual(saved["opponent_start"], "input")
+        self.assertEqual(saved["tech_response"], 0)
+        self.assertEqual(self.lab.settings_for(row)["di"], 6)
+
+    def test_invalid_portable_opponent_options_are_rejected(self):
+        for values in (dict(opponent_tracks=["bad"]), dict(opponent_tracks=["a"*64]*257),
+                       dict(opponent_frame=True), dict(opponent_frame=-124), dict(opponent_start="never")):
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                self.lab.validated_settings(values, portable=True)
 
     def test_retry_after_restart_uses_the_named_recording_and_retires_its_draft(self):
         row = self.original

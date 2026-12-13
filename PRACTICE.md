@@ -56,12 +56,32 @@ Manage the locations searched for SLP files under **Library → Replay folders�
 
 Pick a tool in the right sidebar. **All tools** takes you back to the list. Choose who to play below the game.
 
-- **Opponent behavior** sets what the other fighter does after your first input. For example, have them hold shield, then choose how they respond after shieldstun. You can also set launch DI, SDI, techs and get-ups separately. Check that fighter under **Replay inputs** so they can respond.
-- **Opponent recordings** stores six short controller sequences per situation. Pick a fighter and slot, click **Record slot**, play the response and click **Stop & save**. **Restart with this slot** makes the opponent repeat it when you take over. Random playback picks one slot per takeover. A weight of 2 makes a slot twice as likely as a weight of 1. Zero excludes it. Use a saved variation when you want to keep both fighters’ inputs together.
+- **Edit frame inputs** opens the same editor as clicking a controller over the game. Select a fighter to pause and change their inputs.
+- **Game overlays** lets you hide the controllers and the paused fighter states independently.
+- **Opponent behavior** lets you play against a saved recording, change how the opponent reacts or record a short loop. Leave the opponent checked under **Replay inputs**.
 - **Takeover timing** lets you watch a lead-in without taking over too soon. Scrub to a frame, click **Use current frame**, then **Restart as** your fighter. Your first input from that frame takes control. **Clip start** removes the delay. **Preload** adjusts how much of the replay to prepare for scrubbing next time. For a drill, this page sets the loop length.
 - **Damage & checkpoints** changes either fighter’s percent for this attempt. **Set checkpoint** remembers the current game state. **Restore** pauses there. In a replay, **Retry** still goes to the clip start. In a drill it goes to your checkpoint. Keep a variation for anything you want to revisit after a restart.
 - **Fighter data** shows both fighters’ inputs, actions, hitboxes, shield health and jumps. Pick a skill under **Drill feedback** to see results such as L-cancel timing. **Situation default** scores built-in drills.
-- **Replay accuracy** compares the game and original replay frame by frame. On the map, the solid dot is the game and the ring is the replay. They should line up before you change the inputs.
+
+### Try the same move against different recoveries
+
+Open **Solution**, pick **Play Marth** and go to **Practice tools → Opponent behavior**. Under **Base recording**, check both Falco recordings and click **Restart as Marth**. Leave the controller alone to see your saved Marth inputs play against one recovery. Press **D-pad ↓** to draw again. You can also check just one recovery to test it repeatedly.
+
+Each checkbox represents one fighter’s exact inputs across the match. Variation names on the same line share those inputs and count as one choice. The app plays the correct lead-in even when the recordings split before the clip starts. The current recording appears at the top of the panel.
+
+### Decide when the opponent reacts
+
+**Begin changing inputs** controls when the opponent can depart from that recording. **On my first input** waits until you take over. **At clip start** starts on the first tick after the displayed cue. To start later, scrub to a frame in the clip and click **Use current frame**. Restart to watch from the beginning. Either timed option works hands-free. **Takeover timing** controls when your own inputs can take over.
+
+Keep **Opponent inputs** on **Keep base inputs** to change only specific reactions. For instance, choose random launch DI and a tech away. The opponent keeps playing their recording until a relevant event. SDI acts during hitlag, DI affects launch or throw release, and a tech attempt times a trigger press for a predicted floor impact. A lockout or a change in trajectory can still make a tech miss. Get-ups follow a missed tech. A response after shieldstun requires the opponent to block first. Choose **Hold shield** to have them shield in advance.
+
+If a hands-free response changes inputs, the game pauses at the clip end so you can save the result. **Save as new variation…** keeps both fighters’ actual inputs, including the random choices that played out. **Save changes** does the same for the variation you’re editing. The saved take plays back without rolling those choices again. Use **Pair recordings…** to keep a specific combination of two saved recordings directly.
+
+### Record a short loop
+
+In **Opponent behavior → Short loops**, pick a fighter and one of six slots for the current situation or variation. **Record** starts immediately. **Stop & save** keeps the sequence. **Cancel** leaves the previous loop intact. **Clear slot…** removes it.
+
+**Restart with this loop** repeats the sequence starting at the time chosen under **Behavior**. **Restart with a random loop** picks one for the attempt. A weight of 2 makes a loop twice as likely as a weight of 1. Zero skips it. Changes to weights apply to the next draw.
 
 ## Manage variations
 
@@ -83,7 +103,7 @@ The picker uses saved recordings. Save your input edits first to make them avail
 
 ## Check replay accuracy
 
-**Replay accuracy** compares native post-frame results against the corresponding Slippi post-frame samples on both ports. It checks character, action state, position, facing, damage, stocks, animation frame, ground/air state, remaining jumps, shield and hitlag. Discrete fields must agree exactly. Continuous fields have an absolute tolerance of 0.001. The comparison before takeover excludes the frames you played yourself.
+Open **Debug → Replay accuracy** to investigate a mismatch. The solid dot on the map shows the game and the ring shows the replay. The comparison checks native post-frame results against the corresponding Slippi post-frame samples on both ports. It checks character, action state, position, facing, damage, stocks, animation frame, ground/air state, remaining jumps, shield and hitlag. Discrete fields must agree exactly. Continuous fields have an absolute tolerance of 0.001. The comparison before takeover excludes the frames you played yourself.
 
 The default reconstruction uses the recorded controls, setup, RNG and stage events. Source assistance also applies recorded position, facing and damage before a simulation step when available. The lab shows the number of corrected fighter-frames, remaining measured differences and the result immediately before takeover. Turn off **Use replay corrections** to measure input-only reconstruction. **Apply and reload here** keeps your current frame and unsaved inputs and clears any temporary checkpoint. Older replay versions can lack some measurements. A matching sample covers the measured fields only.
 

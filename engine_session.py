@@ -354,7 +354,7 @@ class Engine:
 
     def rebind_slots(self, key, slot_dir):
         self.wait_ack(self.command("pause"))
-        self.wait_ack(self.command("stoprecord"))
+        self.wait_ack(self.command("cancelrecord"))
         self.persist_slots()
         self._install_slots(slot_dir)
         self.wait_ack(self.command("reloadslots"))
@@ -365,7 +365,7 @@ class Engine:
         if self.running():
             try:
                 if self.poll().get("recording"):
-                    self.wait_ack(self.command("stoprecord"), 2)
+                    self.wait_ack(self.command("cancelrecord"), 2)
                 self.persist_slots()
             finally:
                 self.proc.terminate()

@@ -684,7 +684,8 @@ static void lab_reset_after_switch(int common,int target,int human)
     lab.earliest_change=INT32_MAX;lab.fork_frame=lab.fork_port=-1;lab.input_log_edited=false;
     lab.start=lab.loop_start=lab.target=target;lab.end=lab.last;
     lab.handoff=INT32_MAX-1;lab.opponent=0;lab.speed=100;lab.variation=-1;
-    lab.slot=0;lab.choice_rng=0x71ca1b89;lab.slow_count=lab.step_count=0;
+    lab.response_at=INT_MAX;lab.response_active=lab.response_paused=lab.mix_tracks=false;lab.generated_inputs=0;
+    lab.slot=0;lab.slow_count=lab.step_count=0;
     lab.looping=false;lab.awaiting_host=true;lab.hold_tape=false;lab.pristine=true;
     for(int p=0;p<4;p++)lab.forced_percent[p]=-1;
     for(int i=0;i<LAB_SLOT_COUNT;i++){

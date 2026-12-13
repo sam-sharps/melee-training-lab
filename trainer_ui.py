@@ -44,27 +44,28 @@ BAR = "#172d3d"
 FPS = 60
 
 MODE_LABELS = {
-    "original": "Follow recording",
+    "original": "Keep base inputs",
     "neutral": "No input",
     "shield": "Hold shield",
     "di_left": "Hold left",
     "di_right": "Hold right",
-    "recorded": "Play selected slot",
-    "random": "Random recorded response",
-    "tech": "Tech",
+    "recorded": "Repeat selected loop",
+    "random": "Repeat a random loop",
+    "tech": "Attempt tech in place",
     "grab": "Repeated grab attempts",
-    "jump_oos": "Jump out of shield",
-    "shine_oos": "Shine out of shield (spacies)",
-    "roll_in_oos": "Roll toward after shieldstun",
-    "roll_out_oos": "Roll away after shieldstun",
-    "shieldgrab": "Grab after shieldstun",
-    "tech_in": "Tech toward",
-    "tech_out": "Tech away",
+    "jump_oos": "Shield, then jump",
+    "shine_oos": "Shield, then shine",
+    "roll_in_oos": "Shield, then roll toward",
+    "roll_out_oos": "Shield, then roll away",
+    "shieldgrab": "Shield, then grab",
+    "tech_in": "Attempt tech toward",
+    "tech_out": "Attempt tech away",
     "getup_attack": "Get-up attack",
     "mash": "Mash out of grabs",
     "sdi_up": "SDI up",
 }
 MODES = {v: k for k, v in MODE_LABELS.items()}
+OPPONENT_STARTS = {"input": "On my first input", "clip": "At clip start", "frame": "At selected frame"}
 KINDS = {
     "All situations": "",
     "Has variations": "family",
@@ -707,7 +708,7 @@ class PracticeSurface(tk.Canvas):
         self.current = None
 
 
-def bind_panel_scrolling(page, canvas):
+def bind_panel_scrolling(page, canvas, subtree=None):
     def scroll(event):
         if event.delta and canvas.yview() != (0.0, 1.0):
             direction = -1 if event.delta > 0 else 1
@@ -724,7 +725,7 @@ def bind_panel_scrolling(page, canvas):
             height = max(1, canvas.bbox("all")[3])
             canvas.yview_moveto((canvas.canvasy(0) + offset) / height)
 
-    children = [canvas]
+    children = [subtree or canvas]
     while children:
         widget = children.pop()
         children.extend(widget.winfo_children())
@@ -916,6 +917,7 @@ class PracticePane(ttk.Frame):
         sidebar.rowconfigure(2, minsize=self.feedback.winfo_reqheight() + 4)
         self.feedback.grid(row=2, column=0, sticky="ew", pady=(4, 0))
         self.feedback.grid_remove()
+        self.feedback.bind("<Button-1>", lambda _: self.app.show_replay_accuracy() if self.feedback["cursor"] else None)
         sidebar.bind("<Configure>", lambda e: self.feedback.configure(wraplength=max(1, e.width - 20)), add="+")
         self.build_tools(self.tools_panel)
 
@@ -1149,11 +1151,16 @@ class PracticePane(ttk.Frame):
         if relayout:
             self.fit_controls()
         if recording:
-            hint = f"Recording controller input to slot {engine.get('slot', 1)}."
+            on_loops = self.expanded and self.tool == "opponent" and self.opponent_page.get() == "loops"
+            hint = "" if on_loops else f"Recording slot {engine.get('slot', 1)}. Stop in Opponent behavior › Short loops."
         if engine.get("paused") and engine.get("fighters") and not recording:
             hint = ""
+        mismatch = self.replay_mismatch(engine) if recorded else None
+        if mismatch:
+            hint = f"Replay differs at frame {mismatch['frame']}. Open Replay accuracy ›"
         if self.feedback["text"] != hint:
-            self.feedback.configure(text=hint)
+            self.feedback.configure(text=hint, cursor="hand2" if mismatch else "",
+                                    foreground="#944211" if mismatch else MUTED)
         if bool(hint) != bool(self.feedback.winfo_manager()):
             self.feedback.grid() if hint else self.feedback.grid_remove()
         frozen = bool(engine.get("frame_mode"))
@@ -1251,28 +1258,172 @@ class PracticePane(ttk.Frame):
         self.measure_box.bind("<<ComboboxSelected>>", choose_measure)
 
     def build_opponent(self, tab):
-        self.opponent_label = self.section(tab, 0, "After you take control")
+        self.opponent_label = self.section(tab, 0, "Opponent")
+        self.opponent_status = self.description(tab, 1, "")
+        pages = ttk.Frame(tab, style="Card.TFrame")
+        pages.grid(row=2, column=0, sticky="ew", pady=(3, 6))
+        self.opponent_page = tk.StringVar(value="behavior")
+        self.opponent_pages = {}
+        for i, (key, label) in enumerate((("behavior", "Behavior"), ("loops", "Short loops"))):
+            pages.columnconfigure(i, weight=1, uniform="views")
+            ttk.Radiobutton(pages, text=label, value=key, variable=self.opponent_page,
+                            style="Panel.Toolbutton", command=self.switch_opponent_page).grid(
+                                row=0, column=i, sticky="ew")
+            self.opponent_pages[key] = ttk.Frame(tab, style="Card.TFrame")
+            self.opponent_pages[key].columnconfigure(0, weight=1)
+        self.build_recordings(self.opponent_pages["loops"])
+        behavior = self.opponent_pages["behavior"]
+        self.opponent_restart = ttk.Button(behavior, text="Restart", style="Accent.TButton",
+                                            command=self.restart_practice)
+        self.opponent_restart.grid(row=0, column=0, sticky="ew", pady=(2, 0))
+        self.track_section = ttk.Frame(behavior, style="Card.TFrame")
+        self.track_section.columnconfigure(0, weight=1)
+        self.track_section.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        self.section(self.track_section, 0, "Base recording")
+        self.track_list = ttk.Frame(self.track_section, style="Card.TFrame")
+        self.track_list.grid(row=1, column=0, sticky="ew")
+        self.track_list.columnconfigure(0, weight=1)
+        self.track_hint = self.description(self.track_section, 2, "")
+        self.track_key = self.matrix_request = None
+        self.track_checks = {}
+        self.section(behavior, 2, "Begin changing inputs")
+        self.start_box = ttk.Combobox(behavior, state="readonly", values=list(OPPONENT_STARTS.values()), width=1)
+        self.start_box.grid(row=3, column=0, sticky="ew")
+        self.start_box.bind("<<ComboboxSelected>>", self.choose_opponent_start)
+        self.frame_row = ttk.Frame(behavior, style="Card.TFrame")
+        self.frame_row.grid(row=4, column=0, sticky="ew", pady=(3, 0))
+        self.frame_row.columnconfigure(1, weight=1)
+        self.frame_trigger = ttk.Button(self.frame_row, text="Use current frame", width=0, command=self.opponent_here)
+        self.frame_trigger.grid(row=0, column=0, sticky="w")
+        self.frame_readout = ttk.Label(self.frame_row, style="Card.TLabel", anchor="e", width=1)
+        self.frame_readout.grid(row=0, column=1, sticky="ew", padx=(3, 0))
+        self.section(behavior, 5, "Opponent inputs")
         self.mode = tk.StringVar()
-        self.mode_box = ttk.Combobox(tab, textvariable=self.mode, state="readonly", width=1)
-        self.mode_box.grid(row=1, column=0, sticky="ew", pady=(2, 6))
-        self.mode_box.bind("<<ComboboxSelected>>", lambda _: self.send("settings", opponent_mode=MODES[self.mode.get()]))
-        self.opponent_help = self.description(tab, 2, "")
-        self.manage_slots = ttk.Button(tab, text="Opponent recordings…", command=lambda: self.show_tool("slots"))
-        self.manage_slots.grid(row=3, column=0, sticky="w")
-        self.section(tab, 4, "Defensive reactions")
-        self.description(tab, 5, "Override the behavior above in specific situations. Leave a response unchanged to keep the default.")
+        self.mode_box = ttk.Combobox(behavior, textvariable=self.mode, state="readonly", width=1)
+        self.mode_box.grid(row=6, column=0, sticky="ew", pady=(0, 4))
+        self.mode_box.bind("<<ComboboxSelected>>", self.choose_mode)
+        self.opponent_help = self.description(behavior, 7, "")
+        self.section(behavior, 8, "Defensive reactions")
+        self.description(behavior, 9, "Override inputs only when the situation comes up.")
         self.reaction_boxes = {}
         for i, (key, label) in enumerate((("di", "Launch DI"), ("sdi", "SDI during hitlag"),
-                                          ("tech_response", "On knockdown"), ("getup", "After a missed tech"),
+                                          ("tech_response", "Floor tech attempt"), ("getup", "After a missed tech"),
                                           ("shield_response", "After shieldstun"))):
-            ttk.Label(tab, text=label, style="Card.TLabel").grid(row=6+i*2, column=0, sticky="w", pady=(5, 2))
-            box = ttk.Combobox(tab, state="readonly", width=1)
-            box.grid(row=7+i*2, column=0, sticky="ew")
+            ttk.Label(behavior, text=label, style="Card.TLabel").grid(row=10+i*2, column=0, sticky="w", pady=(4, 2))
+            box = ttk.Combobox(behavior, state="readonly", width=1)
+            box.grid(row=11+i*2, column=0, sticky="ew")
             box.bind("<<ComboboxSelected>>", lambda _, k=key, b=box: self.send("settings", **{k: b.current()}))
             self.reaction_boxes[key] = box
-        self.reset_reactions = ttk.Button(tab, text="Clear reaction overrides",
+        self.reset_reactions = ttk.Button(behavior, text="Clear reaction overrides",
                                           command=lambda: self.send("settings", **dict.fromkeys(self.reaction_boxes, 0)))
-        self.reset_reactions.grid(row=16, column=0, sticky="w", pady=(8, 0))
+        self.reset_reactions.grid(row=20, column=0, sticky="w", pady=(8, 0))
+        self.switch_opponent_page()
+
+    def switch_opponent_page(self):
+        for key, page in self.opponent_pages.items():
+            if self.opponent_page.get() == key:
+                page.grid(row=3, column=0, sticky="ew")
+            else:
+                page.grid_remove()
+        self.tool_pages["opponent"][1].yview_moveto(0)
+
+    def choose_mode(self, _):
+        mode = MODES[self.mode.get()]
+        if mode in ("recorded", "random"):
+            self.opponent_page.set("loops")
+            self.switch_opponent_page()
+            playback = self.play_slot_btn if mode == "recorded" else self.random_btn
+            if playback.instate(["disabled"]):
+                self.mode.set(MODE_LABELS[self.state["settings"].get("opponent_mode", "original")])
+                return
+        self.send("settings", opponent_mode=mode)
+
+    def choose_opponent_start(self, _):
+        choice = tuple(OPPONENT_STARTS)[self.start_box.current()]
+        if choice == "frame":
+            self.opponent_here()
+        else:
+            self.send("settings", opponent_start=choice)
+
+    def opponent_here(self):
+        settings = self.state["settings"]
+        _, _, _, cue, _, end = bounds(self.selected, settings)
+        frame = self.clip_timeline.frame
+        if not cue <= frame <= end:
+            self.start_box.set(OPPONENT_STARTS[settings.get("opponent_start", "input")])
+            self.app.notify("Choose a frame inside the clip.")
+            return
+        self.send("settings", opponent_start="frame", opponent_frame=frame)
+
+    def choose_tracks(self):
+        choices = [key for key, (checked, _) in self.track_checks.items() if checked.get()]
+        if not choices or choices == [self.current_track]:
+            choices = []
+            if self.current_track in self.track_checks:
+                self.track_checks[self.current_track][0].set(True)
+        self.send("settings", opponent_tracks=choices)
+
+    def draw_tracks(self, settings, port, enabled):
+        family = self.state.get("versions") or []
+        row_id = self.selected.get("id")
+        matrix = self.state.get("recording_matrix") or {}
+        if matrix.get("id") != row_id:
+            matrix = {}
+        if len(family) > 1 and not matrix and enabled and self.state.get("selected_id", row_id) == row_id:
+            request = (row_id, tuple((v["id"], v["title"]) for v in family))
+            if self.matrix_request != request:
+                self.matrix_request = request
+                self.send("opponent_matrix", id=row_id)
+        if matrix:
+            self.matrix_request = None
+        # A recording shared by three variations must only get one chance in
+        # the draw. The full per-port identity also survives renaming a variation.
+        groups = defaultdict(list)
+        self.current_track = None
+        for entry in matrix.get("versions", ()):
+            identity = entry.get("recordings", {}).get(str(port))
+            if identity:
+                groups[identity].append("Original" if entry["id"] == matrix.get("root_id") else entry["title"])
+                if entry["id"] == row_id:
+                    self.current_track = identity
+        signature = (row_id, port, tuple((k, tuple(v)) for k, v in groups.items()))
+        changed = signature != self.track_key
+        if changed:
+            self.track_key = signature
+            for widget in self.track_list.winfo_children():
+                widget.destroy()
+            self.track_checks.clear()
+            if len(groups) > 1:
+                for i, (identity, names) in enumerate(groups.items()):
+                    checked = tk.BooleanVar(self)
+                    row = ttk.Frame(self.track_list, style="Card.TFrame")
+                    row.grid(row=i, column=0, sticky="ew", pady=(0, 3))
+                    row.columnconfigure(1, weight=1)
+                    box = ttk.Checkbutton(row, variable=checked, command=self.choose_tracks, width=0)
+                    box.grid(row=0, column=0, sticky="nw")
+                    label = ttk.Label(row, text="  ·  ".join(names), style="Card.TLabel", width=1, cursor="hand2")
+                    label.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+                    label.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(1, e.width - 4)))
+                    label.bind("<Button-1>", lambda _, b=box: b.invoke())
+                    self.track_checks[identity] = checked, box
+                bind_panel_scrolling(*self.tool_pages["opponent"], subtree=self.track_list)
+        selected = settings.get("opponent_tracks") or [self.current_track]
+        for identity, (checked, box) in self.track_checks.items():
+            if not self.pending or changed:
+                checked.set(identity in selected)
+            box.state(["!disabled" if enabled else "disabled"])
+        if len(family) > 1 and not matrix:
+            hint = "Loading recordings…"
+        elif any(entry.get("reason") for entry in matrix.get("versions", ())):
+            hint = "Some variations are unavailable. Restart to apply your choice."
+        elif len(groups) < 2:
+            hint = ("All variations share these inputs." if len(family) > 1 else
+                    "Save another recording in a variation to mix inputs here.")
+        elif len(selected) > 1:
+            hint = f"Restart or retry to pick one of {len(selected)} full recordings at random."
+        else:
+            hint = "Restart to apply. Check several to mix them on retry. Shared inputs are grouped."
+        self.track_hint.configure(text=hint)
 
     def set_damage(self):
         try:
@@ -1307,20 +1458,17 @@ class PracticePane(ttk.Frame):
         self.editor_buttons = self.fighter_buttons(self.app.panel_pages["inputs"], 0)
         self.section(home, 3, "Practice")
         for key, title, caption, build in (
-            ("opponent", "Opponent behavior", "Set DI, techs and shield responses.", self.build_opponent),
-            ("slots", "Opponent recordings", "Record and mix up to six responses.", self.build_recordings),
+            ("opponent", "Opponent behavior", "Choose recordings, reactions or short loops.", self.build_opponent),
             ("timing", "Takeover timing", "Choose when you can take control.", self.build_practice),
             ("setup", "Damage & checkpoints", "Set percent or save a checkpoint.", self.build_setup),
             ("live", "Fighter data", "Inspect inputs, actions and drill results.", self.build_live),
-            ("sync", "Replay accuracy", "Compare the game with the replay.", self.build_diagnostics),
         ):
-            if key == "live":
-                self.section(home, home.grid_size()[1], "Inspect")
             self.tool_link(home, home.grid_size()[1], key, title, caption)
             build(self.tool_page(key, title))
-        self.section(home, 11, "Game overlays")
+        self.build_diagnostics(self.tool_page("sync", "Replay accuracy"))
+        self.section(home, 8, "Game overlays")
         self.overlays = ttk.Frame(home, style="Card.TFrame")
-        self.overlays.grid(row=12, column=0, sticky="ew")
+        self.overlays.grid(row=9, column=0, sticky="ew")
         self.boxes = tk.BooleanVar()
         self.box_toggle = ttk.Checkbutton(self.overlays, text="Hitboxes and hurtboxes", variable=self.boxes,
                                           command=lambda: self.send("settings", boxes=self.boxes.get()))
@@ -1378,6 +1526,8 @@ class PracticePane(ttk.Frame):
 
     def show_tool(self, key):
         self.tool = key
+        if key == "opponent":
+            self.matrix_request = None
         if key == "home":
             self.tool_header.grid_remove()
         else:
@@ -1501,9 +1651,10 @@ class PracticePane(ttk.Frame):
             reload_here()
 
     def build_recordings(self, tab):
-        self.description(tab, 0, "Record a short response for the opponent. Recording starts immediately. To keep both fighters’ inputs, save a variation instead.")
+        self.section(tab, 0, "Record a short loop")
+        self.description(tab, 1, "Capture a button sequence for the opponent to repeat. Recording starts immediately.")
         row = ttk.Frame(tab, style="Card.TFrame")
-        row.grid(row=1, column=0, sticky="ew", pady=(9, 6))
+        row.grid(row=2, column=0, sticky="ew", pady=(4, 6))
         row.columnconfigure(0, weight=1)
         self.record_port = tk.StringVar()
         self.slot = tk.StringVar()
@@ -1535,19 +1686,23 @@ class PracticePane(ttk.Frame):
         )
         actions = ttk.Frame(row, style="Card.TFrame")
         actions.grid(row=2, column=0, columnspan=2, sticky="w", pady=(5, 0))
-        self.rec_btn = ttk.Button(actions, text="Record slot", width=0, command=self.record)
-        self.rec_btn.pack(side="left", padx=(0, 6))
+        self.rec_btn = ttk.Button(actions, text="Record", width=0, command=self.record)
+        self.clear_slot_btn = ttk.Button(actions, text="Clear slot…", width=0, command=self.clear_slot)
         self.finish_btn = ttk.Button(actions, text="Stop & save", width=0, command=lambda: self.send("finish_record"))
-        self.finish_btn.pack(side="left")
-        self.slot_summary = self.description(tab, 2, "")
-        self.section(tab, 3, "Practice against a recording")
-        self.slot_hint = self.description(tab, 4, "")
-        self.play_slot_btn = ttk.Button(tab, text="Restart with this slot", command=self.play_slot)
-        self.play_slot_btn.grid(row=5, column=0, sticky="ew")
-        self.section(tab, 6, "Mix up responses")
-        self.description(tab, 7, "Random picks one response per takeover. A weight of 2 is twice as likely as 1. Zero skips the slot.")
+        self.cancel_record_btn = ttk.Button(actions, text="Cancel", width=0, command=lambda: self.send("cancel_record"))
+        for i, button in enumerate((self.rec_btn, self.clear_slot_btn, self.finish_btn, self.cancel_record_btn)):
+            button.grid(row=0, column=i % 2, padx=(0, 6))
+        self.slot_summary = self.description(tab, 3, "")
+        self.section(tab, 4, "Play against a loop")
+        self.slot_hint = self.description(tab, 5, "")
+        self.play_slot_btn = ttk.Button(tab, text="Restart with this loop", command=self.play_slot, style="Accent.TButton")
+        self.play_slot_btn.grid(row=6, column=0, sticky="ew")
+        self.random_btn = ttk.Button(tab, text="Restart with a random loop", command=lambda: self.restart_practice("random"))
+        self.random_btn.grid(row=7, column=0, sticky="ew", pady=(4, 0))
+        self.section(tab, 8, "Random selection")
+        self.description(tab, 9, "A weight of 2 makes a loop twice as likely as 1. Zero skips it.")
         weights = ttk.Frame(tab, style="Card.TFrame")
-        weights.grid(row=8, column=0, sticky="ew", pady=(4, 0))
+        weights.grid(row=10, column=0, sticky="ew", pady=(4, 0))
         weights.columnconfigure(0, weight=1)
         ttk.Label(weights, text="Slot weight", style="Card.TLabel").grid(row=1, column=0, sticky="w")
         self.weight = tk.StringVar(value="1")
@@ -1558,9 +1713,15 @@ class PracticePane(ttk.Frame):
             weights, text="Set weight", width=0, command=self.set_weight
         )
         self.weight_btn.grid(row=1, column=2, sticky="w")
-        self.random_btn = ttk.Button(tab, text="Restart with a random slot", command=lambda: self.restart_practice("random"))
-        self.random_btn.grid(row=9, column=0, sticky="ew", pady=(6, 0))
         self.weight_key = None
+
+    def clear_slot(self):
+        slot = int(self.slot.get() or 1)
+        if slot not in self.occupied():
+            return
+        params = dict(slot=slot, id=self.selected["id"], pid=self.state["engine"].get("pid"))
+        self.app.confirm("Clear short loop?", f"Remove the inputs in slot {slot}? Saved variations are unaffected.",
+                         "Clear slot", lambda: self.send("clear_slot", **params))
 
     def set_weight(self):
         try:
@@ -1607,7 +1768,7 @@ class PracticePane(ttk.Frame):
         self.resync = tk.BooleanVar(value=True)
         self.resync_button = ttk.Checkbutton(
             tab,
-            text="Use replay corrections",
+            text="Use replay corrections (default)",
             variable=self.resync,
             command=lambda: self.send("settings", resync=self.resync.get()),
         )
@@ -1924,7 +2085,7 @@ class PracticePane(ttk.Frame):
             self.takeover_label.configure(text="Earliest input" if recorded else "Drill timing")
             self.timing_help.configure(text=(
                 "Scrub to the first frame where you want control. Restart below to play the lead-in. Your first input from that frame takes over."
-                if recorded else "Choose your fighter below the game. Restart, then give an input to start the opponent’s response."))
+                if recorded else "Choose your fighter below the game. Set when the other fighter responds in Opponent behavior."))
             self.timing_heading.configure(text="Scrubbing" if recorded else "Loop length")
             self.timing_detail.configure(text=(
                 "Seconds to prepare before the mark the next time this replay loads."
@@ -1943,8 +2104,9 @@ class PracticePane(ttk.Frame):
         mode = s.get("opponent_mode", "original")
         responses = state.get("catalog", {}).get("responses", {})
         for key, box in self.reaction_boxes.items():
-            options = responses.get(key, ())
-            if options and (not self.pending or changed):
+            labels = responses.get(key, ())
+            if labels and (not self.pending or changed):
+                options = ("No override", *labels[1:])
                 if tuple(box["values"]) != tuple(options):
                     box.configure(values=options)
                 if box.current() != s.get(key, 0):
@@ -1994,7 +2156,13 @@ class PracticePane(ttk.Frame):
             )
             self.record_port.set(other)
         self.mode_box["values"] = [MODE_LABELS[m] for m in modes if m in MODE_LABELS]
+        self.start_box["values"] = list(OPPONENT_STARTS.values())[:3 if recorded else 2]
+        recording = bool(state.get("engine", {}).get("recording"))
+        if changed or (recording and not old.get("engine", {}).get("recording")):
+            self.opponent_page.set("loops" if recording else "behavior")
+            self.switch_opponent_page()
         if not self.pending or changed:
+            self.start_box.set(OPPONENT_STARTS.get(s.get("opponent_start"), OPPONENT_STARTS["input"]))
             self.mode.set(MODE_LABELS.get(mode, mode))
             speed = int(s.get("speed", 100))
             self.speed.set(speed)
@@ -2055,15 +2223,12 @@ class PracticePane(ttk.Frame):
         player = dict(self.fighter_labels).get(port, f"P{port + 1}")
         other, opponent = next(((p, name) for p, name in self.fighter_labels if p != port), (-1, "Opponent"))
         if self.tool == "opponent":
-            self.draw_opponent(eng, s, recorded, player, other, opponent)
+            self.draw_opponent(eng, s, recorded, ready, player, other, opponent)
             return
 
         _, _, _, cue, gate, end = bounds(item, s)
         delay = min(end, max(cue, gate)) - cue if recorded else 0
         distance = f"{delay} frame" + ("" if delay == 1 else "s")
-        if self.tool == "slots":
-            self.draw_slots(eng, s, ready, player, opponent, distance if delay else None)
-            return
         when = f"{distance} ({delay / FPS:.2f}s) after clip start" if delay else "From clip start"
         self.takeover_when.configure(text=when)
         frame = eng.get("frame")
@@ -2073,27 +2238,64 @@ class PracticePane(ttk.Frame):
         self.timed_btn.configure(text=f"Restart as {player}")
         self.restart_note.configure(text="Choose which fighter to play below the game." if recorded else "")
 
-    def draw_opponent(self, eng, s, recorded, player, other, opponent):
+    def draw_opponent(self, eng, s, recorded, ready, player, other, opponent):
         slots = self.occupied()
         mode = s.get("opponent_mode", "original")
-        self.opponent_label.configure(text=f"{opponent} after takeover")
         chosen = int(s.get("slot", 1))
-        if other >= 0 and eng.get("replay_muted", 0) & (1 << other):
-            help_text = f"{opponent} is muted. Turn that fighter back on under Replay inputs to use these responses."
-        elif mode == "recorded":
-            help_text = (f"{opponent} repeats slot {chosen} after your first input." if chosen in slots
-                         else f"Slot {chosen} is empty. Choose or record a response below.")
-        elif mode == "random":
-            help_text = ("Each takeover picks a slot by weight. The opponent repeats that sequence."
-                         if slots else "Record a response below before choosing random playback.")
-        elif mode == "original":
-            help_text = (f"{opponent} keeps playing the recorded inputs while you control {player}." if recorded
-                         else "This drill has no match replay. The opponent gives no input.")
+        muted = other >= 0 and eng.get("replay_muted", 0) & (1 << other)
+        self.opponent_label.configure(text=f"Opponent · {opponent}  P{other + 1}" if other >= 0 else "Opponent")
+        title = eng.get("opponent_track_title")
+        if not title:
+            title = self.selected.get("title", "Variation") if self.selected.get("kind") == "version" else "Original"
+        if muted:
+            status = f"Turn on {opponent} under Replay inputs to play these inputs."
+        elif eng.get("recording"):
+            status = "Recording · Short loops"
         else:
-            help_text = (f"Your first input as {player} starts this behavior. Until then, both fighters follow the recording."
-                         if recorded else f"Move or press a button as {player} to start this behavior.")
+            status = f"Current · {title}" if recorded else f"Playing as {player}"
+            if eng.get("opponent_active"):
+                slot = eng.get("response_slot")
+                if slot:
+                    status += f"  ·  Loop {slot} active" if slot in slots else f"  ·  Slot {slot} is empty"
+                elif mode != "original" or any(s.get(key) for key in self.reaction_boxes):
+                    status += "  ·  Behavior active"
+        self.opponent_status.configure(text=status)
+        self.opponent_restart.configure(text=f"Restart as {player} · P{s.get('port', 0) + 1}")
+        self.opponent_restart.state(["!disabled" if ready else "disabled"])
+        if recorded:
+            self.track_section.grid()
+            self.draw_tracks(s, other, ready and other >= 0)
+            _, _, _, cue, _, end = bounds(self.selected, s)
+            self.frame_row.grid()
+            self.frame_trigger.state(["!disabled" if ready and cue <= self.clip_timeline.frame <= end else "disabled"])
+            frame = s.get("opponent_frame")
+            if frame is not None and s.get("opponent_start") == "frame":
+                frame = max(cue + 1, min(frame, end))
+                self.frame_readout.configure(text=f"Frame {frame}")
+            else:
+                self.frame_readout.configure(text="")
+        else:
+            self.track_section.grid_remove()
+            self.frame_row.grid_remove()
+        self.draw_slots(eng, s, ready, player, opponent)
+        if mode == "recorded":
+            help_text = (f"{opponent} repeats loop {chosen}. Change it under Short loops." if chosen in slots
+                         else f"Slot {chosen} is empty. Choose or record one under Short loops.")
+        elif mode == "random":
+            if not slots:
+                help_text = "Record a response under Short loops to use this option."
+            elif ready and self.random_btn.instate(["disabled"]):
+                help_text = "Set a loop weight above zero under Short loops."
+            else:
+                help_text = "Pick one loop by weight and repeat it. Adjust weights under Short loops."
+        elif mode == "original":
+            help_text = (f"{opponent} follows the recording except for reactions below." if recorded
+                         else "No replay for this drill. The opponent stays idle except for reactions below.")
+        elif mode == "shine_oos":
+            help_text = "Only Fox and Falco can shine out of shield."
+        else:
+            help_text = f"{opponent} switches to this behavior at the chosen time."
         self.opponent_help.configure(text=help_text)
-        self.manage_slots.grid() if mode in ("recorded", "random") else self.manage_slots.grid_remove()
 
     def draw_setup(self, eng, item, recorded, ready):
         kind = item.get("kind")
@@ -2111,7 +2313,7 @@ class PracticePane(ttk.Frame):
             button.state(["!disabled" if ready else "disabled"])
         self.restore_check_btn.state(["!disabled" if ready and eng.get("checkpoint_available") else "disabled"])
 
-    def draw_slots(self, eng, s, ready, player, opponent, distance):
+    def draw_slots(self, eng, s, ready, player, opponent):
         slots = self.occupied()
         recording = bool(eng.get("recording"))
         chosen = int(s.get("slot", 1))
@@ -2131,46 +2333,84 @@ class PracticePane(ttk.Frame):
             chance = f"{weight_for(n)/total:.0%}" if total else "Off"
             info.append(f"Slot {n}   {duration}   ·   Chance {chance}")
         if recording:
-            info = [f"Recording slot {chosen}   ·   {eng.get('active_slot_frames', 0)} frames"]
+            info = [f"Recording slot {eng.get('slot', chosen)}   ·   {eng.get('active_slot_frames', 0)} frames",
+                    "Cancel discards the loop and keeps your attempt."]
         elif chosen not in slots:
-            info.insert(0, f"Slot {chosen} is empty. Choose Record slot, play the response, then Stop & save.")
+            info.insert(0, f"Slot {chosen} is empty.")
         self.slot_summary.configure(text="\n".join(info))
-        hint = f"Restart as {player}. Your first input makes {opponent} repeat the chosen response."
-        if distance:
-            hint += f" You can take over {distance} into the clip."
-        self.slot_hint.configure(text=hint)
+        trigger = s.get("opponent_start", "input")
+        when = ("at clip start" if trigger == "clip" else f"at {self.frame_readout['text'].lower()}"
+                if trigger == "frame" else "on your first input")
+        self.slot_hint.configure(text=f"Play as {player}. {opponent} starts looping {when}. Change the timing in Behavior.")
+        for button in (self.finish_btn, self.cancel_record_btn):
+            button.grid() if recording else button.grid_remove()
+        for button in (self.rec_btn, self.clear_slot_btn):
+            button.grid_remove() if recording else button.grid()
         for picker in (self.ports, self.slot_box):
             picker.configure(state="disabled" if recording else "readonly")
         for button, enabled in [
             (self.weight_btn, chosen in slots and not recording),
-            (self.rec_btn, ready), (self.finish_btn, recording),
+            (self.rec_btn, ready), (self.finish_btn, recording), (self.clear_slot_btn, ready and chosen in slots),
             (self.play_slot_btn, ready and chosen in slots), (self.random_btn, ready and total > 0),
         ]:
             button.state(["!disabled" if enabled else "disabled"])
 
+    @staticmethod
+    def replay_mismatch(eng):
+        report = eng.get("fidelity_report") or {}
+        mismatch = report.get("first_divergence")
+        if (report.get("status") != "diverged" or not mismatch or eng.get("seeking")
+                or eng.get("modified_attempt") or eng.get("takeover", -1) >= 0
+                or eng.get("recording") or eng.get("replay_muted") or eng.get("opponent_active")
+                or eng.get("opponent_track_title") or not eng.get("source_fighters")):
+            return None
+        # Checks run asynchronously. Don't warn about a later frame after
+        # rewinding, or a fork that is supposed to differ from the match.
+        frame = eng.get("frame")
+        if frame is None or mismatch["frame"] > frame:
+            return None
+        return mismatch
+
     def draw_accuracy(self, eng, s, recorded, ready):
-        status = str(eng.get("status") or "Ready")
-        assisted = eng.get("assisted")
-        self.accuracy_hint.configure(text=(
-            "Compare the simulated fighters with the original match. After an edit, differences are expected."
-            if recorded else "This drill has no source replay. Open a match to check for desyncs."))
+        report = eng.get("fidelity_report") or {}
+        mismatch = self.replay_mismatch(eng)
+        if not recorded:
+            status = "This drill has no source replay."
+        elif not eng.get("source_fighters"):
+            status = "No recorded fighter data for this frame."
+        elif mismatch:
+            status = (f"First difference at frame {mismatch['frame']} · P{mismatch['port'] + 1} {mismatch['field']}"
+                      f"\nNative {mismatch['actual']:g}  ·  Replay {mismatch['expected']:g}")
+        elif (eng.get("modified_attempt") or eng.get("takeover", -1) >= 0 or eng.get("recording")
+              or eng.get("opponent_track_title") or eng.get("opponent_active") or eng.get("replay_muted")):
+            status = "Inputs changed. Differences from the match are expected."
+        elif report.get("status") == "match":
+            status = f"{report['compared_rows']:,} fighter samples matched in the last check."
+        else:
+            status = "Partial comparison. Only frames with data from both sources can be checked."
+        self.accuracy_hint.configure(text=status)
         self.resync_button.state(["!disabled" if recorded else "disabled"])
-        pending = eng.get("resync_active", s.get("resync")) != s.get("resync")
-        self.correction_hint.configure(text=(
-            "Reload to apply this change at the current frame." if pending
-            else "Uses recorded position, facing and damage before takeover when available." if recorded else ""))
+        preferred = s.get("resync", True)
+        active = eng.get("resync_active", preferred)
+        pending = active != preferred
+        if pending:
+            hint = "Reload here to apply the change. This clears temporary checkpoints."
+        elif active and eng.get("assisted"):
+            hint = "Use recorded position, facing and damage before each unedited frame when available."
+        elif active:
+            hint = "Corrections enabled. No correction data loaded."
+        else:
+            hint = "Position, facing and damage corrections are off. Replay inputs and setup still apply."
+        self.correction_hint.configure(text=hint if recorded else "")
         self.reload_btn.grid() if pending and recorded else self.reload_btn.grid_remove()
         self.reload_btn.state(["!disabled" if ready else "disabled"])
         self.compare_fighters(eng)
-        parts = [status]
-        if recorded:
-            parts.append("Applying corrections" if assisted else "Using recorded inputs only")
-            if "corrections" in eng:
-                parts.append(f"Corrected fighter frames    {eng['corrections']}")
-        for label, key in (("Takeover", "handoff_fidelity"), ("Replay check", "fidelity"), ("Details", "detail")):
-            if eng.get(key):
-                parts.append(f"{label}    {eng[key]}")
-        value = "\n".join(parts)
+        value = eng.get("detail") or ""
+        if active and eng.get("assisted") and "corrections" in eng:
+            count = eng["corrections"]
+            label = "adjustment" if count == 1 else "adjustments"
+            message = f"{count:,} fighter {label} during playback. Both fighters can be adjusted in one frame."
+            value = message + ("\n" + value if value else "")
         if value != self.diag_value:
             self.diag.configure(text=value)
             self.diag_value = value
@@ -2400,9 +2640,19 @@ class TrainerApp:
         playback.add_checkbutton(label="Fighter states when paused", variable=self.input_overlay.states_enabled,
                                  command=self.input_overlay.set_enabled)
         menus.add_cascade(label="Playback", menu=playback)
+        debug = tk.Menu(menus, tearoff=False)
+        debug.add_command(label="Replay accuracy", command=self.show_replay_accuracy)
+        menus.add_cascade(label="Debug", menu=debug)
         if getattr(sys, "frozen", False) and sys.platform in UPDATE_ASSETS:
             self.updates = UpdateMenu(self, menus)
         self.root.configure(menu=menus)
+
+    def show_replay_accuracy(self):
+        if not self.practice.selected or self.mode != "practice":
+            self.notify("Open a replay to check accuracy.")
+            return
+        self.show_panel("tools")
+        self.practice.show_tool("sync")
 
     def style(self):
         style = ttk.Style()
@@ -2439,8 +2689,9 @@ class TrainerApp:
         )
         style.map(
             "Accent.TButton",
-            background=[("pressed", "#004c47"), ("active", "#005954")],
-            foreground=[("disabled", "#d4e1de"), ("!disabled", WHITE)],
+            background=[("disabled", PAPER), ("pressed", "#004c47"), ("active", "#005954")],
+            bordercolor=[("disabled", LINE)],
+            foreground=[("disabled", "#79888c"), ("!disabled", WHITE)],
         )
         style.configure(
             "Treeview",

@@ -265,7 +265,9 @@ class PracticeControlsTests(unittest.TestCase):
         self.assertIn("slot 2", p.feedback.cget("text"))
         self.assertEqual(-2, p.control_choice.get())
         p.toggle_tools()
-        p.show_tool("slots")
+        p.show_tool("opponent")
+        p.opponent_page.set("loops")
+        p.switch_opponent_page()
         self.assertTrue(p.slot_box.instate(["disabled"]))
         p.choose_control(None)
         self.app.send.assert_called_with("control", port=None)
@@ -283,7 +285,7 @@ class PracticeControlsTests(unittest.TestCase):
         self.app.show_panel.assert_called_with("tools")
         self.assertEqual((p.screen.winfo_width(), p.screen.winfo_height()), game_size)
         self.assertEqual(p.tool, "home")
-        self.assertEqual(set(p.tool_links), {"opponent", "timing", "slots", "setup", "live", "sync"})
+        self.assertEqual(set(p.tool_links), {"opponent", "timing", "setup", "live"})
         self.visible_across(p.box_toggle, p.tool_pages["home"][1])
         p.tool_links["timing"][0].event_generate("<Button-1>")
         self.pump()
@@ -307,14 +309,16 @@ class PracticeControlsTests(unittest.TestCase):
         p.back_to_tools.invoke()
         self.pump()
         self.assertEqual(p.tool, "home")
-        p.show_tool("slots")
+        p.show_tool("opponent")
+        p.opponent_page.set("loops")
+        p.switch_opponent_page()
         self.pump()
-        for button in (p.rec_btn, p.finish_btn, p.play_slot_btn):
-            self.visible_across(button, p.tool_pages["slots"][1])
+        for button in (p.rec_btn, p.clear_slot_btn, p.play_slot_btn):
+            self.visible_across(button, p.tool_pages["opponent"][1])
         # A short inspector scrolls independently from the game.
         self.app.sidebar.place_configure(height=200, relheight=0)
         self.pump()
-        canvas = p.tool_pages["slots"][1]
+        canvas = p.tool_pages["opponent"][1]
         p.weight_btn.event_generate("<MouseWheel>", delta=-120)
         self.pump()
         self.assertGreater(canvas.yview()[0], 0)
@@ -368,13 +372,131 @@ class PracticeControlsTests(unittest.TestCase):
         self.state["settings"].update(slot=2)
         self.show(pid=24)
         p.toggle_tools()
-        p.show_tool("slots")
+        p.show_tool("opponent")
+        p.opponent_page.set("loops")
+        p.switch_opponent_page()
         self.assertIn("60f", p.slot_summary.cget("text"))
         self.assertTrue(p.random_btn.instate(["disabled"]))
         self.assertTrue(p.play_slot_btn.instate(["!disabled"]))
+        p.mode.set("Repeat a random loop")
+        p.choose_mode(None)
+        self.app.send.assert_not_called()
         self.state["weights"]["2"] = 1
         self.show(pid=24)
         self.assertTrue(p.random_btn.instate(["!disabled"]))
         p.random_btn.invoke()
         self.assertEqual(self.app.send.call_args_list[-2].kwargs, {"opponent_mode": "random"})
         self.app.send.assert_called_with("practice", target="game", id="recorded", pid=24)
+
+    def test_opponent_recordings_are_deduplicated_by_port_identity_and_retry_draws_again(self):
+        p = self.pane
+        self.state["versions"] = [
+            dict(id="recorded", title="Original"),
+            dict(id="solution", title="Solution"),
+            dict(id="cover", title="Low recovery"),
+        ]
+        self.show(pid=24)
+        p.toggle_tools()
+        p.show_tool("opponent")
+        self.show(pid=24)
+        self.app.send.assert_called_once_with("opponent_matrix", id="recorded")
+        self.state["recording_matrix"] = dict(id="recorded", versions=[
+            dict(entry, recordings={"0": player * 64, "3": opponent * 64})
+            for entry, (player, opponent) in zip(self.state["versions"], (("a", "b"), ("c", "b"), ("c", "d")))
+        ])
+        self.show(pid=24)
+        self.assertEqual(list(p.track_checks), ["b" * 64, "d" * 64])
+        self.assertTrue(p.track_checks["b"*64][0].get())
+        row = p.track_checks["b"*64][1].master
+        label = row.grid_slaves(row=0, column=1)[0]
+        self.assertIn("Original", label["text"])
+        self.assertIn("Solution", label["text"])
+        self.assertGreater(label.winfo_width(), 130)
+        self.assertIn("Ice Climbers", p.opponent_label.cget("text"))
+        self.assertIn("Captain Falcon", p.opponent_restart.cget("text"))
+        p.track_checks["d"*64][1].invoke()
+        self.app.send.assert_called_with("settings", opponent_tracks=["b"*64, "d"*64])
+        p.track_checks["b"*64][1].invoke()
+        self.app.send.assert_called_with("settings", opponent_tracks=["d"*64])
+        p.track_checks["d"*64][1].invoke()
+        self.app.send.assert_called_with("settings", opponent_tracks=[])
+        self.assertTrue(p.track_checks["b"*64][0].get())
+        p.opponent_restart.invoke()
+        self.app.send.assert_called_with("practice", target="game", id="recorded", pid=24)
+        self.state.update(slots=[3])
+        self.show(pid=24, opponent_active=True, response_slot=3, opponent_track_title="Low recovery")
+        self.assertIn("Low recovery", p.opponent_status.cget("text"))
+        self.assertIn("Loop 3 active", p.opponent_status.cget("text"))
+        self.state.update(slots=[])
+        self.show(pid=24, opponent_active=True, response_slot=3, opponent_track_title="Low recovery")
+        self.assertIn("Slot 3 is empty", p.opponent_status.cget("text"))
+        self.state["settings"]["port"] = 3
+        self.show(pid=24)
+        self.assertEqual(list(p.track_checks), ["a" * 64, "c" * 64])
+        self.assertIn("Captain Falcon", p.opponent_label.cget("text"))
+
+    def test_start_reaction_at_exact_displayed_frame_independent_of_takeover_gate(self):
+        p = self.pane
+        self.show(pid=24, paused=True)
+        p.toggle_tools()
+        p.show_tool("opponent")
+        self.pump()
+        self.assertEqual(p.start_box.current(), 0)
+        p.clip_timeline.set_position(583)
+        p.frame_trigger.invoke()
+        self.app.send.assert_called_with("settings", opponent_start="frame", opponent_frame=583)
+        p.start_box.current(1)
+        p.start_box.event_generate("<<ComboboxSelected>>")
+        self.app.send.assert_called_with("settings", opponent_start="clip")
+        p.start_box.current(0)
+        p.start_box.event_generate("<<ComboboxSelected>>")
+        self.app.send.assert_called_with("settings", opponent_start="input")
+        self.assertEqual(self.state["settings"]["takeover_offset"], -3)
+
+    def test_clear_and_cancel_short_loops_are_distinct_and_guarded(self):
+        p = self.pane
+        self.state.update(slots=[2], slot_frames={2: 60})
+        self.state["settings"].update(slot=2)
+        self.show(pid=24)
+        p.toggle_tools()
+        p.show_tool("opponent")
+        p.opponent_page.set("loops")
+        p.switch_opponent_page()
+        self.pump()
+        p.clear_slot_btn.invoke()
+        self.app.send.assert_not_called()
+        self.app.confirm.call_args.args[-1]()
+        self.app.send.assert_called_once_with("clear_slot", slot=2, id="recorded", pid=24)
+        self.show(pid=24, recording=True, slot=2)
+        self.assertFalse(p.clear_slot_btn.winfo_ismapped())
+        self.visible_across(p.cancel_record_btn, p.tool_pages["opponent"][1])
+        p.cancel_record_btn.invoke()
+        self.app.send.assert_called_with("cancel_record")
+
+    def test_debug_accuracy_only_warns_about_a_verified_unmodified_frame(self):
+        p = self.pane
+        self.app.mode = "practice"
+        self.app.input_overlay.visible = False
+        self.show(pid=24, paused=True)
+        TrainerApp.show_replay_accuracy(self.app)
+        self.assertEqual(p.tool, "sync")
+        self.assertNotIn("sync", p.tool_links)
+        self.assertTrue(p.resync.get())
+        mismatch = dict(frame=543, port=3, field="x", expected=23, actual=24)
+        source = [dict(port=3, x=23, y=2)]
+        options = dict(fidelity_report=dict(status="diverged", first_divergence=mismatch),
+                       paused=True, source_fighters=source, fighters=[dict(port=3, x=24, y=2)])
+        self.show(**options)
+        self.assertIn("543", p.feedback["text"])
+        self.assertIn("P4", p.accuracy_hint["text"])
+        for overrides in (dict(modified_attempt=True), dict(opponent_active=True), dict(frame=541),
+                          dict(source_fighters=[]), dict(takeover=0), dict(replay_muted=1),
+                          dict(fidelity_report=dict(status="incomplete"))):
+            self.show(**{**options, **overrides})
+            self.assertFalse(p.feedback.winfo_ismapped())
+        self.state["settings"]["resync"] = False
+        self.show(pid=24, paused=True, resync_active=True, assisted=True, corrections=2)
+        self.assertIn("2 fighter adjustments", p.diag["text"])
+        self.assertTrue(p.reload_btn.winfo_ismapped())
+        p.reload_btn.invoke()
+        self.app.send.assert_called_with("reload_corrections", id="recorded", pid=24)

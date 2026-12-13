@@ -156,6 +156,14 @@ def _encode(archive, lab, family, selected):
         settings = lab.copy_practice_settings(row, row)
         settings.pop("lead_seconds")
         settings.pop("end_offset")
+        # Older readers reject unknown settings. Keep ordinary v1 files
+        # compatible when the new opponent options aren't in use.
+        if not settings.get("opponent_tracks"):
+            settings.pop("opponent_tracks", None)
+        if settings.get("opponent_start") != "frame":
+            settings.pop("opponent_frame", None)
+        if settings.get("opponent_start") == "input":
+            settings.pop("opponent_start")
         entry = dict(title=shared_title(row), notes=row.get("notes", ""), date=row.get("date", ""),
                      port=row["port"], marker=row["marker"], start=start, end=end,
                      settings=settings, weights=lab.weights_for(row), files={})
