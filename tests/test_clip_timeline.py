@@ -1,6 +1,7 @@
 """Exercise timeline geometry, inclusive trims and native Tk input bindings."""
 
 import unittest
+from unittest.mock import patch
 
 try:
     import _tkinter
@@ -197,3 +198,143 @@ class TimelineTests(unittest.TestCase):
         self.event("<ButtonPress-1>", 80, b.scrub_y)
         self.event("<ButtonRelease-1>", 80, b.scrub_y)
         self.assertFalse(self.trims or self.scrubs)
+
+    def test_full_game_preserves_exact_playhead_when_many_frames_share_a_pixel(self):
+        b = self.bar
+        b.zoom_button.invoke()
+        frame = next(f for f in range(5271, 5300) if b.frame_at(round(b.frame_x(f))) != f)
+        b.set_position(frame)
+        x = round(b.frame_x(frame))
+        self.event("<ButtonPress-1>", x, b.scrub_y)
+        self.event("<ButtonRelease-1>", x, b.scrub_y)
+        self.assertEqual(self.scrubs, [(frame, "begin"), (frame, "commit")])
+        self.event("<ButtonPress-1>", x - 3, b.scrub_y - 5)
+        self.event("<B1-Motion>", x - 2, b.scrub_y - 5)
+        self.assertGreater(b.drag.value, frame)
+        self.event("<ButtonRelease-1>", x - 2, b.scrub_y - 5)
+
+    def test_selecting_trim_handle_does_not_seek_and_arrow_keys_adjust_it(self):
+        b = self.bar
+        b.focus_force()
+        self.pump()
+        b.set_position(12977)
+        self.drag("end", 0)
+        self.assertEqual((b.frame, b.target, b.end), (12977, "end", 13180))
+        self.assertFalse(self.scrubs or self.trims)
+        b.event_generate("<KeyPress-Left>")
+        b.event_generate("<Shift-KeyPress-Right>")
+        self.assertEqual(self.trims, [("end", 13179, "commit"), ("end", 13239, "commit")])
+        x, y = b.handle_point("end")
+        self.event("<ButtonPress-1>", x, y)
+        self.event("<B1-Motion>", x + 20, y)
+        b.event_generate("<KeyPress-Escape>")
+        self.event("<ButtonRelease-1>", x + 20, y)
+        self.assertEqual(self.trims[-1], ("end", 13239, "cancel"))
+        self.assertEqual((b.frame, b.end), (12977, 13239))
+
+    def test_resize_before_release_keeps_the_inspected_frame(self):
+        b = self.bar
+        original_width = b.winfo_width()
+        x, y = round(b.frame_x(12510)), b.scrub_y
+        self.event("<ButtonPress-1>", x, y)
+        self.event("<B1-Motion>", x + 45, y)
+        expected = b.drag.value
+        geometry = self.root.geometry()
+        try:
+            self.root.geometry("1140x100+15000+15000")
+            self.root.update_idletasks()
+            self.pump()
+            self.assertNotEqual(b.winfo_width(), original_width)
+            self.event("<ButtonRelease-1>", x + 45, y)
+            self.assertEqual(self.scrubs[-1], (expected, "commit"))
+        finally:
+            self.root.geometry(geometry)
+            self.root.update_idletasks()
+
+    def test_fine_scroll_uses_frames_and_wheel_notches_use_seconds(self):
+        b = self.bar
+        b.set_position(12977)
+        b.target = "end"
+        for _ in range(20):
+            b.event_generate("<MouseWheel>", delta=1)
+        self.assertEqual((b.target, b.frame), ("playhead", 12957))
+        b.event_generate("<MouseWheel>", delta=-120)
+        self.assertEqual(b.frame, 13017)
+        if tk.TkVersion >= 9:
+            b.event_generate("<TouchpadScroll>", delta=4)
+            self.assertEqual(b.frame, 13013)
+            b.event_generate("<TouchpadScroll>", delta=-(3 << 16))
+            self.assertEqual(b.frame, 13016)
+        b.set_position(b.first)
+        self.scrubs.clear()
+        b.event_generate("<MouseWheel>", delta=120)
+        self.assertFalse(self.scrubs or self.trims)
+
+    def test_full_replay_can_zoom_in_immediately_after_first_trim(self):
+        b = self.bar
+        b.set_range(-123, 28800, -123, -123, 28800, review=True)
+        self.assertTrue(b.zoom_button.instate(["disabled"]))
+        self.drag("end", -200)
+        self.assertEqual((b.view_first, b.view_last), (b.first, b.last))
+        self.assertTrue(b.zoom_button.instate(["!disabled"]))
+        self.assertEqual(b.zoom_button["text"], "Zoom to clip")
+        b.zoom_button.invoke()
+        self.assertLess(b.view_last, b.last)
+
+    def test_offscreen_playback_respects_explicit_zoom_until_it_returns(self):
+        b = self.bar
+        b.set_position(19300)
+        self.assertTrue(b.full_game)
+        b.zoom_button.invoke()
+        b.set_position(19301)
+        self.assertFalse(b.full_game)
+        self.assertEqual(b.itemcget("playhead", "state"), "hidden")
+        b.set_position(13000)
+        b.set_position(19000)
+        self.assertTrue(b.full_game)
+
+    def test_context_menu_uses_exact_mark_without_scrubbing(self):
+        b = self.bar
+        x1, y1, x2, y2 = b.bbox("marker_label")
+        with patch.object(b.menu, "tk_popup") as popup:
+            self.event("<Button-3>", (x1+x2)/2, (y1+y2)/2)
+            popup.assert_called_once()
+            self.assertEqual(b.menu_frame, b.marker)
+            if b.tk.call("tk", "windowingsystem") == "aqua":
+                self.event("<Control-Button-1>", 100, b.scrub_y)
+                self.assertEqual(popup.call_count, 2)
+                self.assertEqual(b.menu_frame, b.frame_at(100))
+                self.assertIsNone(b.drag)
+        self.assertFalse(self.scrubs or self.trims)
+
+    def test_input_window_marks_share_a_frame_without_overlapping_the_label(self):
+        b = self.bar
+        height = b.winfo_reqheight()
+        b.set_position(b.marker)
+        for unlock, force in ((b.marker, b.marker), (b.marker-1, b.marker+1),
+                              (b.view_first, b.view_first), (b.view_last, b.view_last)):
+            b.set_input_window(unlock, force)
+            self.assertEqual(b.winfo_reqheight(), height)
+            self.assertAlmostEqual(b.coords("unlock_line")[-2], b.frame_x(unlock))
+            self.assertAlmostEqual(b.coords("force_line")[-2], b.frame_x(force))
+            self.assertLessEqual(b.bbox("unlock")[2], b.bbox("force")[0])
+            start, _, end, _ = b.bbox("marker_label")
+            for tag in ("unlock", "force"):
+                left, _, right, _ = b.bbox(tag)
+                self.assertTrue(right <= start or left >= end, (tag, unlock, force))
+        self.assertFalse(self.scrubs or self.trims)
+
+    def test_input_window_hides_outside_current_zoom_and_clears_on_selection_change(self):
+        b = self.bar
+        b.set_input_window(b.first, b.marker)
+        self.assertFalse(b.find_withtag("unlock"))
+        self.assertTrue(b.find_withtag("force"))
+        b.zoom_button.invoke()
+        self.assertTrue(b.find_withtag("unlock"))
+        b.set_input_window(b.marker, None)
+        self.assertTrue(b.find_withtag("unlock"))
+        self.assertFalse(b.find_withtag("force"))
+        b.clear()
+        b.set_range(-123, 20000, 13000, 12640, 13180)
+        self.assertFalse(b.find_withtag("unlock") or b.find_withtag("force"))
+        self.assertFalse(self.scrubs or self.trims)

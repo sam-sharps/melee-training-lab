@@ -147,6 +147,26 @@ class HostTapeSwitch(unittest.TestCase):
         self.engine.poll_ack.assert_called_once_with(self.lab.presentation_ack, .045)
         self.assertIsNone(self.lab.arrival)
 
+    def test_timing_changes_do_not_rearm_a_fighter_or_lose_nudges(self):
+        lab = self.lab
+        lab.manual = True
+        self.engine.poll.return_value.update(takeover=0, modified_attempt=True)
+        lab.change_input_window(dict(point="both", frame=240))
+        self.assertEqual(lab.input_limits(self.parent), (241, 241))
+        for _ in range(4):
+            lab.change_input_window(dict(point="input_unlock", delta=1))
+        lab.change_input_window(dict(point="force_at", delta=1))
+        self.assertEqual(lab.input_limits(self.parent), (245, 246))
+        self.assertEqual(self.engine.command_batch.call_args.args[0], [("inputfrom", 245), ("forceat", 246)])
+        lab.change_input_window(dict(point="both", frame=None))
+        self.assertEqual(lab.input_limits(self.parent), (-123, 2147483647))
+        for arguments in self.engine.command_batch.call_args_list:
+            self.assertFalse(any(c[0] in ("arm", "arm_at", "seek") for c in arguments.args[0]))
+        with self.assertRaises(ValueError):
+            lab.change_input_window(dict(id="other", point="both", frame=300))
+        with self.assertRaises(ValueError):
+            lab.change_input_window(dict(point="both", frame=900))
+
     def test_restart_with_slot_arms_second_fighter_at_exact_frame_and_keeps_engine(self):
         lab = self.lab
         lab.manual = True

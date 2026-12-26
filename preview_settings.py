@@ -11,6 +11,18 @@ DEFAULT_PREVIEW = {"lookback_seconds": 30.0, "cue_seconds": 6.0, "speed": 100}
 PREVIEW_SPEEDS = (50, 100, 200, 400)
 
 
+def input_window(settings, cue, end):
+    """Active input boundaries. The displayed cue has already been simulated."""
+    def limit(frame):
+        return None if frame is None else min(end, max(cue + 1, frame))
+
+    unlock = limit(settings.get("input_unlock"))
+    force = limit(settings.get("force_at"))
+    if unlock is not None and force is not None:
+        force = max(unlock, force)
+    return unlock, force
+
+
 def elapsed_time(frames, *, precise=False):
     seconds, remainder = divmod(max(0, int(frames)), 60)
     clock = f"{seconds // 60}:{seconds % 60:02}"

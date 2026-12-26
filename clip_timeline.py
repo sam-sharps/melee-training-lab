@@ -12,6 +12,8 @@ TEAL = "#006f69"
 MUTED = "#495e6e"
 MARK = "#875516"
 TRACK = "#b7c8cc"
+UNLOCK = "#2062aa"
+FORCE = "#7442a4"
 FPS = 60
 
 
@@ -32,7 +34,9 @@ class _Drag:
     x: int
     original: int
     value: int
+    axis: tuple[int, int]
     snapped: int | None = None
+    active: bool = False
 
 
 class ClipTimeline(tk.Canvas):
@@ -50,6 +54,7 @@ class ClipTimeline(tk.Canvas):
         self.enabled = self.full_game = False
         self.review = False
         self.moments = ()
+        self.input_window = (None, None)
         self.first = self.last = self.marker = self.start = self.end = self.frame = 0
         self.preload_start = self.view_first = self.view_last = 0
         self.drag = None
@@ -76,6 +81,9 @@ class ClipTimeline(tk.Canvas):
         self.bind("<B1-Motion>", self._motion)
         self.bind("<ButtonRelease-1>", self._release)
         self.bind("<Button-3>", self._context)
+        if self.tk.call("tk", "windowingsystem") == "aqua":
+            self.bind("<Button-2>", self._context)
+            self.bind("<Control-Button-1>", self._context)
         self.bind("<Motion>", self._hover)
         self.bind("<Leave>", lambda _: self.configure(cursor=""))
         self.bind("<Escape>", self._escape)
@@ -92,6 +100,8 @@ class ClipTimeline(tk.Canvas):
             self.bind(f"<{key}>", lambda _, k=key: self._jump(k))
             self.bind(f"<Control-{key}>", lambda _, k=key: self._jump(k, whole_game=True))
         self.bind("<MouseWheel>", self._wheel)
+        if tk.TkVersion >= 9:
+            self.bind("<TouchpadScroll>", self._touchpad)
         self.bind("<Shift-F10>", self._keyboard_menu)
 
     def set_range(self, first, last, marker, start, end, *, preload_start=None, review=False, moments=()):
@@ -122,11 +132,21 @@ class ClipTimeline(tk.Canvas):
             self._set_view()
         self._paint()
 
+    def set_input_window(self, unlock, force):
+        """Show the optional input and automatic takeover frames in match time."""
+        if self.input_window != (unlock, force):
+            self.input_window = unlock, force
+            if self.enabled:
+                self._paint()
+
     def set_position(self, frame):
         frame = _clamp(int(frame), self.first, self.last)
         if frame != self.frame:
+            was_visible = self.view_first <= self.frame <= self.view_last
             self.frame = frame
-            if self.enabled and not self.drag and not self.view_first <= frame <= self.view_last:
+            # Follow a cursor leaving the clip view. If the user deliberately
+            # zooms back to the clip while playback is elsewhere, keep it there.
+            if self.enabled and not self.drag and was_visible and not self.view_first <= frame <= self.view_last:
                 self.full_game = True
                 self._set_view()
                 self._paint()
@@ -135,6 +155,7 @@ class ClipTimeline(tk.Canvas):
 
     def clear(self):
         self.drag = None
+        self.input_window = (None, None)
         self.enabled = self.full_game = False
         self.configure(takefocus=False, cursor="")
         self.menu.unpost()
@@ -142,15 +163,19 @@ class ClipTimeline(tk.Canvas):
         self.zoom_button.state(["disabled"])
         self.delete("all")
 
-    def _set_view(self):
+    def _set_view(self, *, keep_axis=False):
         mark_in_clip = _clamp(self.marker, self.start, self.end)
         focused_end = min(self.last, max(self.end + 3 * FPS, mark_in_clip + 12 * FPS))
-        self.view_first, self.view_last = (
-            (self.first, self.last) if self.full_game else (self.preload_start, focused_end)
-        )
+        game = self.first, self.last
+        clip = self.preload_start, focused_end
+        if not keep_axis:
+            self.view_first, self.view_last = game if self.full_game else clip
+        # The first trim of a full replay can make zoom possible. Keep the
+        # handle where it was released and offer the newly available view.
+        showing_game = (self.view_first, self.view_last) == game
+        self.full_game = showing_game and clip != game
         self.zoom_button.configure(text="Zoom to clip" if self.full_game else "Full game")
-        covers_game = (self.preload_start, focused_end) == (self.first, self.last)
-        self.zoom_button.state(["disabled" if covers_game and not self.full_game else "!disabled"])
+        self.zoom_button.state(["disabled" if showing_game and clip == game else "!disabled"])
 
     def toggle_zoom(self):
         if self.enabled and self.drag is None:
@@ -170,13 +195,13 @@ class ClipTimeline(tk.Canvas):
             return (left + right) / 2
         return left + (right - left) * (_clamp(frame, self.view_first, self.view_last) - self.view_first) / span
 
-    def frame_at(self, x):
-        left, right = self._axis()
+    def frame_at(self, x, *, axis=None):
+        left, right = axis or self._axis()
         fraction = (_clamp(x, left, right) - left) / (right - left)
         return self.view_first + round(fraction * (self.view_last - self.view_first))
 
     def _value(self, part):
-        if self.drag and (self.drag.part == part or part == "playhead"):
+        if self.drag and self.drag.active and (self.drag.part == part or part == "playhead"):
             return self.drag.value
         return self.frame if part == "playhead" else getattr(self, part)
 
@@ -204,61 +229,89 @@ class ClipTimeline(tk.Canvas):
         else:
             self.on_trim(part, value, phase)
 
+    def _snap(self, x, y):
+        if y < self.scrub_y and self.review:
+            nearby = [(abs(x - self.frame_x(frame)), frame) for frame in self.moments
+                      if self.view_first <= frame <= self.view_last]
+            if nearby and min(nearby)[0] <= 5:
+                return min(nearby)[1]
+        # One pixel can represent dozens of frames in Full game. Grabbing
+        # the visible pin should preserve the exact frame under inspection.
+        if self.view_first <= self.frame <= self.view_last:
+            distance = abs(x - round(self.frame_x(self.frame)))
+            if ((distance == 0 and self.scrub_y <= y <= self.trim_bottom)
+                    or (distance <= 5 and self.scrub_y - 7 <= y < self.scrub_y)):
+                return self.frame
+        if y < self.scrub_y and not self.review:
+            label = self.bbox("marker_label")
+            if label and label[0] <= x <= label[2] and label[1] <= y <= label[3]:
+                return self.marker
+        return None
+
     def _press(self, event):
         if not self.enabled:
             return "break"
         self.focus_set()
         part = self.target = self._part_at(event.x, event.y)
         original = self._value(part)
-        value = self.frame_at(event.x) if part == "playhead" else original
-        snapped = None
-        if part == "playhead" and self.review and event.y < self.scrub_y:
-            nearby = [(abs(event.x - self.frame_x(frame)), frame) for frame in self.moments
-                      if self.view_first <= frame <= self.view_last]
-            if nearby and min(nearby)[0] <= 5:
-                snapped = value = min(nearby)[1]
-        self.drag = _Drag(part, event.x, original, value, snapped)
+        scrub = part == "playhead"
+        snapped = self._snap(event.x, event.y) if scrub else None
+        value = original
+        if scrub:
+            value = self.frame_at(event.x) if snapped is None else snapped
+        self.drag = _Drag(part, event.x, original, value, self._axis(), snapped, active=scrub)
         self._paint()
-        self._notify(part, value, "begin")
+        if scrub:
+            self._notify(part, value, "begin")
         return "break"
 
     def _drag_value(self, x):
         drag = self.drag
-        if drag.part == "playhead":
-            return drag.snapped if x == drag.x and drag.snapped is not None else self.frame_at(x)
-        # Keep the frame under the tip. The mouse can grab anywhere on the grip.
-        left, right = self._axis()
+        left, right = drag.axis
+        if drag.part == "playhead" and (drag.snapped is None or (x != drag.x and not left < x < right)):
+            return self.frame_at(x, axis=drag.axis)
+        # Keep the frame under the tip. The mouse can grab anywhere on the
+        # grip or playhead pin and the window can resize before release.
         delta = round((x - drag.x) * (self.view_last - self.view_first) / (right - left))
-        visible_frame = _clamp(drag.original + delta, self.view_first, self.view_last)
+        anchor = drag.original if drag.snapped is None else drag.snapped
+        visible_frame = _clamp(anchor + delta, self.view_first, self.view_last)
         return self._bounded(drag.part, visible_frame)
 
     def _motion(self, event):
         if self.drag:
             value = self._drag_value(event.x)
             if value != self.drag.value:
+                if not self.drag.active:
+                    # A click selects a trim handle for the arrow keys. Only
+                    # moving the handle should pause and seek to that edge.
+                    self.drag.active = True
+                    self._notify(self.drag.part, self.drag.original, "begin")
                 self.drag.value = value
                 self._paint()
                 self._notify(self.drag.part, value, "drag")
         return "break"
 
     def _release(self, event):
+        self._motion(event)
         if self.drag:
             drag = self.drag
-            drag.value = self._drag_value(event.x)
             try:
                 # Keep this lens while the parent applies the new range, so
                 # the handle stays at the pixel where the user released it.
-                self._notify(drag.part, drag.value, "commit")
+                if drag.active:
+                    self._notify(drag.part, drag.value, "commit")
             finally:
                 if self.drag is drag:
                     self.drag = None
+                    if drag.active and drag.part != "playhead":
+                        self._set_view(keep_axis=True)
                     self._paint()
         return "break"
 
     def cancel_drag(self, *, notify=False):
         if self.drag:
             drag, self.drag = self.drag, None
-            if notify:
+            if notify and drag.active:
                 self._notify(drag.part, drag.original, "cancel")
             self._paint()
 
@@ -272,7 +325,7 @@ class ClipTimeline(tk.Canvas):
             self.configure(cursor=cursor)
 
     def _menu_at(self, frame, root_x, root_y):
-        if self.enabled:
+        if self.enabled and not self.drag:
             self.menu_frame = frame
             try:
                 self.menu.tk_popup(root_x, root_y)
@@ -281,7 +334,10 @@ class ClipTimeline(tk.Canvas):
         return "break"
 
     def _context(self, event):
-        return self._menu_at(self.frame_at(event.x), event.x_root, event.y_root)
+        frame = self._snap(event.x, event.y)
+        if frame is None:
+            frame = self.frame_at(event.x)
+        return self._menu_at(frame, event.x_root, event.y_root)
 
     def _keyboard_menu(self, _):
         return self._menu_at(self.frame, self.winfo_rootx() + round(self.frame_x(self.frame)),
@@ -304,7 +360,10 @@ class ClipTimeline(tk.Canvas):
 
     def _nudge(self, amount):
         if self.enabled and not self.drag:
-            self._notify(self.target, self._bounded(self.target, self._value(self.target) + amount), "commit")
+            current = self._value(self.target)
+            frame = self._bounded(self.target, current + amount)
+            if frame != current:
+                self._notify(self.target, frame, "commit")
         return "break"
 
     def _jump(self, key, *, whole_game=False):
@@ -316,10 +375,53 @@ class ClipTimeline(tk.Canvas):
         return "break"
 
     def _wheel(self, event):
-        if self.enabled and not self.drag and event.delta:
-            delta = (-FPS if event.delta > 0 else FPS) * max(1, abs(event.delta) // 120)
-            self._notify("playhead", self._bounded("playhead", self.frame + delta), "commit")
+        # A conventional wheel notch moves one second. Fine scrolling uses
+        # frames so a stream of tiny events won't jump back to the beginning.
+        delta = -event.delta
+        if abs(delta) >= 120:
+            delta = round(delta * FPS / 120)
+        return self._scroll(delta)
+
+    def _touchpad(self, event):
+        dx, dy = self.tk.call("tk::PreciseScrollDeltas", event.delta)
+        return self._scroll(-dx if abs(dx) > abs(dy) else -dy)
+
+    def _scroll(self, delta):
+        if self.enabled and not self.drag and delta:
+            if self.target != "playhead":
+                self.target = "playhead"
+                self._paint()
+            self._nudge(delta)
         return "break"
+
+    def _draw_input_window(self):
+        # Separate nearby icons, keeping the indicator lines on the exact
+        # frames even when the two rules start on the same frame.
+        marks = sorted((self.frame_x(frame), kind) for kind, frame in enumerate(self.input_window)
+                       if frame is not None and self.view_first <= frame <= self.view_last)
+        centers = [x for x, _ in marks]
+        radius = max(4, self.grip // 2)
+        gap = 2 * radius + 8
+        if len(centers) == 2 and centers[1] - centers[0] < gap:
+            center = sum(centers) / 2
+            centers = [center - gap / 2, center + gap / 2]
+        for (x, force), cx in zip(marks, centers):
+            ink, tag = (FORCE, "force") if force else (UNLOCK, "unlock")
+            self.create_line(cx, radius*2+1, x, self.scrub_y, x, self.trim_bottom,
+                             fill=ink, tags=tag + "_line")
+            # The icons fit in the existing row above the scrubber.
+            y, r = radius + 1, radius
+            if force:
+                self.create_line(cx-r, y, cx+r-2, y, width=2, fill=ink, tags=tag)
+                self.create_line(cx-1, y-r+2, cx+r-2, y, cx-1, y+r-2,
+                                 width=2, fill=ink, tags=tag)
+                self.create_line(cx+r+1, y-r, cx+r+1, y+r, width=2, fill=ink, tags=tag)
+            else:
+                self.create_arc(cx-r+2, y-r, cx+r+2, y+r, start=20, extent=160,
+                                style="arc", outline=ink, width=2, tags=tag)
+                self.create_rectangle(cx-r, y, cx+r, y+r+1, fill=ink, outline="", tags=tag)
+                self.create_line(cx, y+1, cx, y+r-1, fill=PAPER, width=2, tags=tag)
+        return centers
 
     def _paint(self):
         self.delete("all")
@@ -335,16 +437,28 @@ class ClipTimeline(tk.Canvas):
                               fill="#e5ecec", outline="#c5d2d3")
         self.create_rectangle(a, self.trim_top, b, self.trim_bottom,
                               fill="#91d4c9", outline=TEAL, tags="clip")
+        centers = self._draw_input_window()
         for frame in self.moments:
             if self.view_first <= frame <= self.view_last:
                 x = self.frame_x(frame)
                 self.create_polygon(x-4, y-9, x+4, y-9, x, y-3, fill=MARK, outline=MARK)
         if not self.review and self.view_first <= self.marker <= self.view_last:
             x = self.frame_x(self.marker)
-            self.create_line(x, 1, x, self.trim_bottom, fill=MARK, dash=(2, 2), tags="marker")
-            anchor = "ne" if x + self.label_font.measure("Mark") + 5 > right else "nw"
-            self.create_text(x + (-3 if anchor == "ne" else 3), 0, text="Mark",
-                             anchor=anchor, fill=MARK, font=self.label_font, tags="marker")
+            pad = self.grip // 2 + 7
+            top = y - 5 if any(abs(cx-x) < pad for cx in centers) else 1
+            self.create_line(x, top, x, self.trim_bottom, fill=MARK, dash=(2, 2), tags="marker")
+            width = self.label_font.measure("Mark") + 2
+            before, after = x-3, x+3
+            for cx in centers:
+                if after - pad < cx < after + width + pad:
+                    after = cx + pad
+            for cx in reversed(centers):
+                if before - width - pad < cx < before + pad:
+                    before = cx - pad
+            left_side = after + width > right or (before - width >= left and x - before < after - x)
+            anchor = "ne" if left_side else "nw"
+            self.create_text(before if left_side else after, 0, text="Mark",
+                             anchor=anchor, fill=MARK, font=self.label_font, tags=("marker", "marker_label"))
         for edge, x, side in (("start", a, -1), ("end", b, 1)):
             top, bottom = self.trim_top - 2, self.trim_bottom + 2
             outer = x + side * self.grip

@@ -65,6 +65,10 @@ class SituationPlayer(ttk.Frame):
             if self.cue_file:
                 candidates.append((self.cue, self.cue_file))
             for frame, path in sorted(candidates, key=lambda pair: abs(pair[0]-target)):
+                # A distant clip-start poster looks like a spontaneous retry.
+                # Hold the last displayed position until a nearby image arrives.
+                if abs(frame - target) > 15:
+                    break
                 image = self.images.load(path)
                 if image is not None:
                     self.source_picture = True

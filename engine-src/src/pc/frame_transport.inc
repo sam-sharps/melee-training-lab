@@ -89,7 +89,6 @@ static bool lab_rewind_frame(int target,int before)
     if(!review.retained || from>review.through){
         review.through=review.authority=from;
         review.fork=lab.fork_frame;review.fork_port=fork_port;
-        review.takeover=lab.takeover_frame;review.had_takeover=lab.takeover_frame!=-1 || (lab.gated && lab.controlled>=0);
     }
     frozen_pad.rebuilding_frame=INT32_MIN;
     review.transition=true;  /* preserve the branch log in lab_restore */
@@ -104,8 +103,12 @@ static bool lab_rewind_frame(int target,int before)
     lab.target=target;lab.seeking=lab.frame<target;lab.paused=!lab.seeking;
     review.transition=lab.seeking;
     review.mode=true;lab.dirty=true;
-    if(lab.gated && review.had_takeover && lab.frame<review.takeover){
+    /* Ownership belongs to the requested cursor, not the older checkpoint
+     * used to reach it. Replaying a past input must not replay its hotkeys
+     * or silently put the controller back in charge on the next tick. */
+    if(lab.gated && lab.controlled>=0 && target<lab.takeover_frame){
         lab.takeover_frame=-1;lab.controlled=-1;
+        lab_reset_gate();
     }
     if(!lab.seeking && !lab.poster_job)lab_inspect_live();
     return true;

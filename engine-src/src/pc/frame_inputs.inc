@@ -113,17 +113,16 @@ static LabPad lab_effective_edit_pad(int frame,int port)
         return lab_pad_edits[at].pad;
     return lab_edit_rebuilding() ? lab.attempt[frame-lab.first].ports[port] : lab.current.ports[port];
 }
-static void lab_store_frame_edit(int frame,int port,LabPad original,LabPad pad,bool upcoming)
+static bool lab_store_frame_edit(int frame,int port,LabPad pad,bool upcoming)
 {
-    if(!memcmp(&original,&pad,sizeof pad))return;
     size_t at=lab_edit_position(frame,port);
     bool replace=at<lab_pad_edit_count && lab_pad_edits[at].frame==frame && lab_pad_edits[at].port==port;
     if(!replace && !lab_grow((void**)&lab_pad_edits,&lab_pad_edit_capacity,lab_pad_edit_count+1,sizeof *lab_pad_edits)){
-        lab_message("Cannot allocate another edited input");return;
+        lab_message("Cannot allocate another edited input");return false;
     }
     if(upcoming || !lab_edit_rebuilding()){
         if(!upcoming){
-            if(!lab_begin_frame_edit(frame))return;
+            if(!lab_begin_frame_edit(frame))return false;
             frozen_pad.rebuilding_frame=frame;
         }
         lab_invalidate_frame_history(frame);
@@ -141,6 +140,7 @@ static void lab_store_frame_edit(int frame,int port,LabPad original,LabPad pad,b
         LabSlot* slot=&lab.slots[lab.slot];
         if(index<slot->length)slot->pads[index]=pad;
     }
+    return true;
 }
 
 static void lab_edit_command(const char* line,bool patch)
@@ -167,7 +167,7 @@ static void lab_edit_command(const char* line,bool patch)
     if(axis_mask & 8)pad.cy=(int8_t)cy;
     if(axis_mask & 16)pad.l=(uint8_t)l;
     if(axis_mask & 32)pad.r=(uint8_t)r;
-    lab_store_frame_edit(frame,port,original,pad,false);
+    if(memcmp(&original,&pad,sizeof pad))lab_store_frame_edit(frame,port,pad,false);
 }
 /* Reject resting adapter noise independently on each component. Compare with
  * its last accepted value so a slow deliberate motion accumulates. Releasing
@@ -198,35 +198,37 @@ static void lab_sample_frame_controls(LabPad previous,LabPad pad,bool eligible,u
     bool x=lab_axis_moved(pad.x,baseline->x),y=lab_axis_moved(pad.y,baseline->y);
     bool cx=lab_axis_moved(pad.cx,baseline->cx),cy=lab_axis_moved(pad.cy,baseline->cy);
     bool l=lab_axis_moved(pad.l,baseline->l),r=lab_axis_moved(pad.r,baseline->r);
-    if(!changed && !literal_taps && !x && !y && !cx && !cy && !l && !r)return;
-    LabPad original=lab_effective_edit_pad(frame,port),edited=original;
-    edited.buttons=((edited.buttons & ~changed) | (pad.buttons & changed)) ^ literal_taps;
-    if(x)edited.x=baseline->x=pad.x;
-    if(y)edited.y=baseline->y=pad.y;
-    if(cx)edited.cx=baseline->cx=pad.cx;
-    if(cy)edited.cy=baseline->cy=pad.cy;
-    if(l)edited.l=baseline->l=pad.l;
-    if(r)edited.r=baseline->r=pad.r;
-    lab_store_frame_edit(frame,port,original,edited,false);
+    bool armed=lab.gated && !lab.recording && port==lab.selected_port && lab.controlled<0;
+    /* Keep the same latch while moving and frozen. A button held through
+     * the lock is not a new press, even on a one-frame step. Check every
+     * report for a deadzone crossing before filtering small editor deltas. */
+    bool gameplay=armed ? lab_first_input(pad,review.connected,review.device,frame) &&
+                          (lab_input_mask(pad,0) & ~lab_input_mask(previous,0))
+                        : changed || x || y || cx || cy || l || r;
+    if(!gameplay && !literal_taps)return;
+    *baseline=pad;
+    /* Literal transport taps are single-frame edits. A gameplay press,
+     * including one while paused, supplies the entire physical report. */
+    LabPad edited=lab_effective_edit_pad(frame,port);
+    if(gameplay){
+        pad.buttons &= 0x1f7f & ~LAB_TRANSPORT_BUTTONS;
+        if(frozen_pad.literal)pad.buttons|=edited.buttons & LAB_TRANSPORT_BUTTONS;
+        edited=pad;
+    }
+    edited.buttons^=literal_taps;
+    if(lab_store_frame_edit(frame,port,edited,false) && gameplay && armed)
+        lab_take_control(frame);
 }
 
 /* The editor can follow the other fighter while the desktop keeps its
  * normal takeover selection. A held pad plus frame advance belongs to that
  * editor, including when there is no gameplay edge on the new frame. */
-static void lab_carry_editor_input(int frame,int port,LabPad recorded,LabPad held)
+static void lab_carry_editor_input(int frame,int port,LabPad held)
 {
-    size_t at=lab_edit_position(frame,port);
-    if(at<lab_pad_edit_count && lab_pad_edits[at].frame==frame && lab_pad_edits[at].port==port)
-        recorded=lab_pad_edits[at].pad;
-    LabPad edited=recorded;
-    edited.buttons|=held.buttons & (0x1f7f & ~LAB_TRANSPORT_BUTTONS);
-    if(abs(held.x)>=8)edited.x=held.x;
-    if(abs(held.y)>=8)edited.y=held.y;
-    if(abs(held.cx)>=8)edited.cx=held.cx;
-    if(abs(held.cy)>=8)edited.cy=held.cy;
-    if(held.l>=8)edited.l=held.l;
-    if(held.r>=8)edited.r=held.r;
-    lab_store_frame_edit(frame,port,recorded,edited,true);
+    held.buttons &= 0x1f7f & ~LAB_TRANSPORT_BUTTONS;
+    if(!held.buttons && abs(held.x)<8 && abs(held.y)<8 && abs(held.cx)<8 &&
+       abs(held.cy)<8 && held.l<8 && held.r<8)return;
+    lab_store_frame_edit(frame,port,held,true);
 }
 
 static void lab_discard_inputs_from(int frame,int port)
@@ -254,7 +256,7 @@ static void lab_discard_inputs_from(int frame,int port)
     if(review.through>=frame)review.through=frame-1;
     if(review.fork_port>=0 && review.fork>=frame)review.fork=review.fork_port=-1;
     if(lab.earliest_change>=frame)lab.earliest_change=INT32_MAX;
-    review.takeover=-1;review.had_takeover=review.overdub=false;
+    review.overdub=false;
     review.held_direction=0;review.read=review.write;
     lab.controlled=lab.takeover_frame=lab.record_port=-1;
     lab.handoff_armed=lab.restore_control=false;lab.handoff=INT32_MAX-1;

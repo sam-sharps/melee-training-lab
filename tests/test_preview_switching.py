@@ -290,6 +290,17 @@ class DesktopSwitching(unittest.TestCase):
         self.assertEqual([worker.results.get_nowait()[2] for _ in range(4)],
                          [None, session.snapshot.return_value, None, session.snapshot.return_value])
 
+    def test_bursts_of_seeks_keep_the_latest_target_before_each_play_or_step(self):
+        session = Mock()
+        worker = SessionWorker(session)
+        for item in (120, 230, 340, "resume", 311, 232, "step", 501):
+            worker.tasks.put(("seek", dict(target="game", frame=item)) if isinstance(item, int) else (item, {}))
+        worker.tasks.put(None)
+        worker.run()
+        actions = [c.kwargs.get("frame", c.args[0]) for c in session.command.call_args_list]
+        self.assertEqual(actions, [340, "resume", 232, "step", 501])
+        self.assertEqual(worker.results.qsize(), 8)
+
     def test_rapid_version_changes_only_open_the_last_selection(self):
         session = Mock()
         worker = SessionWorker(session)

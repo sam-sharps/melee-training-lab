@@ -128,10 +128,12 @@ class ReplaySourcesTests(unittest.TestCase):
             session.scan_thread.join()
             self.assertEqual([], session.scan["missing_folders"])
             self.assertEqual(selected, session.selected_id)
-            self.assertEqual(str(new_file), session.personal["copy"]["path"])
+            # The scanner normalizes Windows folder casing. Check that the
+            # live paths resolve to the moved file and retain the old identity.
+            self.assertTrue(new_file.samefile(session.personal["copy"]["path"]))
             row = session.all_rows()[selected]
-            self.assertEqual((str(new_file), str(self.source), stamp),
-                             (row["path"], row["original_path"], row["original_mtime_ns"]))
+            self.assertTrue(new_file.samefile(row["path"]))
+            self.assertEqual((self.source, stamp), (Path(row["original_path"]), row["original_mtime_ns"]))
             self.assertEqual(("Throw coverage", "React after the grab"), (row["title"], row["notes"]))
             self.assertEqual(["Marth waits"], [r["title"] for r in session.version_family(session.all_rows(), row)
                                                if r["kind"] == "version"])
@@ -141,7 +143,7 @@ class ReplaySourcesTests(unittest.TestCase):
             reopened = LabSession(self.db.parent)
             self.addCleanup(reopened.close)
             reopened.scan_thread.join()
-            self.assertEqual(str(new_file), reopened.bookmarks[selected]["path"])
+            self.assertTrue(new_file.samefile(reopened.bookmarks[selected]["path"]))
             self.assertEqual(selected, reopened.selected_id)
 
     def test_same_size_other_inputs_do_not_inherit_bookmarks_after_a_move(self):
@@ -169,7 +171,7 @@ class ReplaySourcesTests(unittest.TestCase):
         sources.relocate_folders(self.db, {first: second}, replay_store.DEFAULT_CODE, {})
         moved_again = sources.scan_library(second, self.db)["markers"]
         self.assertEqual([m["id"] for m in original], [m["id"] for m in moved_again])
-        self.assertEqual(str(self.source), moved_again[0]["original_path"])
+        self.assertEqual(self.source, Path(moved_again[0]["original_path"]))
 
     def test_failed_relocation_is_reported_and_retried_on_startup(self):
         with patch.object(LabSession, "preload_originals"):

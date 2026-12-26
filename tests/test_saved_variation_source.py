@@ -115,6 +115,57 @@ class SavedVariationSourceTests(unittest.TestCase):
     def test_original_reopens_its_recording_after_saving_and_deleting_its_last_variation(self):
         self.save_and_delete_child(self.original)
 
+    def test_switch_during_clean_scrub_remembers_latest_target_without_exporting_a_partial_tape(self):
+        lab = self.lab
+        lab.arrival = None
+        target = self.original["marker"] + 1
+        lab.request_restore("inspectframe", target - 1)
+        lab.request_restore("inspectframe", target)
+        lab.engine.last_status.update(ack=lab.engine.seq, seeking=True, frame=self.original["first_frame"],
+                                      paused=False, armed_port=2, armed_from=-121, frame_transport=True)
+        with patch.object(lab.engine, "wait_ack", side_effect=AssertionError("Unexpected export")):
+            lab.remember_current_tape()
+        saved = lab.opening_position(self.original)
+        self.assertEqual(saved["frame"], target)
+        self.assertTrue(saved["paused"] and saved["frame_mode"])
+        self.assertEqual((saved["armed_port"], saved["armed_from"]), (2, -121))
+        self.assertNotIn("branch", saved)
+        self.restart()
+        self.assertEqual(self.lab.arrival["frame"], target)
+
+    def test_immediate_departure_remembers_a_queued_pause_even_if_the_last_poll_was_playing(self):
+        lab = self.lab
+        lab.arrival = None
+        sequence = lab.engine.command("pause")
+        lab.engine.last_status.update(ack=sequence - 1, paused=False)
+        settled = dict(lab.engine.last_status, ack=sequence, paused=True, frame=self.original["marker"])
+        with patch.object(lab.engine, "poll_ack", return_value=settled), patch.object(
+            lab.engine, "wait_ack", return_value=settled
+        ):
+            lab.remember_current_tape()
+        saved = lab.opening_position(self.original)
+        self.assertEqual(saved["frame"], settled["frame"])
+        self.assertTrue(saved["paused"])
+
+    def test_save_during_rewind_waits_for_the_edit_cursor_before_export(self):
+        lab = self.lab
+        target = self.original["marker"]
+        self.edit(self.original, 2, 0x100, target)
+        lab.request_restore("inspectframe", target)
+        landed = dict(lab.engine.last_status, ack=lab.engine.seq, seeking=False)
+        lab.engine.last_status.update(frame=target - 2, ack=lab.engine.seq - 1)
+
+        def accepted(*args):
+            # The engine accepts the request before the seek lands on the next poll.
+            lab.engine.last_status = landed
+            return dict(landed, frame=target - 1, seeking=True, paused=False)
+
+        with patch.object(lab.engine, "poll_ack", side_effect=accepted) as acknowledge:
+            identity = lab.save_version(self.original, "At the chosen frame")
+        acknowledge.assert_called_once()
+        self.assertEqual(lab.personal[identity]["recorded_end"], target)
+        self.assertEqual(lab.opening_position(self.original)["frame"], target)
+
     def test_changing_corrections_reloads_paused_on_the_same_edit_and_player(self):
         lab = self.lab
         source = self.tape()
@@ -156,7 +207,8 @@ class SavedVariationSourceTests(unittest.TestCase):
     def test_share_from_a_nested_variation_preserves_saved_fighter_inputs_not_live_drafts(self):
         self.lab.engine.proc = Mock(pid=123)
         root = self.original
-        self.lab.command("notes", id=root["id"], text="Edgeguard\nWatch player two.")
+        self.lab.command("rename_situation", id=root["id"], title="Edgeguard")
+        self.lab.command("notes", id=root["id"], text="Watch player two.")
         self.lab.store_settings(root, {"speed": 50})
         self.edit(root, 2, 0x100, root["marker"])
         first = self.lab.save_version(root, "Early recovery")
@@ -166,7 +218,8 @@ class SavedVariationSourceTests(unittest.TestCase):
         expected = [v["recordings"] for v in self.lab.recording_matrix(root)["versions"]]
         pool = list(dict.fromkeys(version["2"] for version in expected))
         self.lab.store_settings(root, dict(port=1, opponent_tracks=pool, opponent_start="frame",
-                                           opponent_frame=root["marker"], tech_response=4))
+                                           opponent_frame=root["marker"], tech_response=4,
+                                           input_unlock=root["marker"] - 1, force_at=root["marker"]))
         path = self.profile.parent / "Edgeguard.mtlab"
         self.assertEqual(self.lab.command("export_situation", id=second, path=path)["exported_count"], 3)
         self.replay.unlink()
@@ -176,10 +229,12 @@ class SavedVariationSourceTests(unittest.TestCase):
         selected = recipient.selection()
         family = recipient.version_family(recipient.all_rows(), selected)
         self.assertEqual([r["title"] for r in family], ["Edgeguard", "Early recovery", "Solution"])
+        self.assertEqual(family[0]["notes"], "Watch player two.")
         self.assertEqual(selected["parent_id"], family[1]["id"])
         self.assertEqual(selected["root_id"], family[0]["id"])
         self.assertEqual(recipient.settings_for(family[0])["speed"], 50)
         options = recipient.settings_for(family[0])
+        self.assertEqual((options["input_unlock"], options["force_at"]), (root["marker"] - 1, root["marker"]))
         self.assertEqual(options["opponent_tracks"], pool)
         self.assertEqual(options["opponent_start"], "frame")
         self.assertEqual(options["opponent_frame"], root["marker"])

@@ -50,12 +50,14 @@ static struct {
     int opponent, variation, slot, record_port, record_origin, speed, slow_count, step_count, start_resume;
     /* The choice of opponent is independent of the live controller gate.
      * INT_MAX waits for takeover. Other values are absolute input frames. */
-    int response_at;
+    int response_at, response_tape_through;
     bool response_active, response_paused, mix_tracks;
     unsigned generated_inputs;
     int high_observed, history_index, present_count, player_count, ack, port_present[4], weight[6];
     int forced_percent[4], earliest_change;
     int selected_port, earliest_input, takeover_frame, input_device, fork_frame, fork_port;
+    int force_at;
+    bool force_suppressed;
     uint32_t input_latch;
     bool gated, input_connected;
     int authority_through, stage_through, attempt_stage_through;
@@ -100,8 +102,8 @@ static struct {
 } lab;
 
 static struct {
-    bool mode, transition, retained, interactive, connected, live_fixture, had_takeover, repeating, overdub;
-    int through, authority, fork, fork_port, takeover, slot, trail_slot, device;
+    bool mode, transition, retained, interactive, connected, live_fixture, repeating, overdub;
+    int through, authority, fork, fork_port, slot, trail_slot, device;
     int held_direction;
     uint64_t press_ns, repeat_ns;
     unsigned read,write;
@@ -213,9 +215,19 @@ static void lab_status(bool force)
             (unsigned long long)lab_switch_ms.bind,(unsigned long long)lab_switch_ms.write);
     fprintf(f,"\"state_writes_pending\":%u,",lab_writes_pending);
     fprintf(f,"\"replay_muted\":%u,",replay_input.muted);
+    fprintf(f,"\"force_at\":%d,\"force_suppressed\":%s,",lab.force_at,lab.force_suppressed?"true":"false");
+    int response_slot=lab.opponent==5 ? lab.slot+1 : lab.opponent==6 ? lab.variation+1 : 0;
+    bool responding=lab.response_active && lab.frame>=lab.record_origin;
     fprintf(f,"\"opponent_active\":%s,\"response_slot\":%d,",
-            lab.response_active?"true":"false",
-            !lab.response_active ? 0 : lab.opponent==5 ? lab.slot+1 : lab.opponent==6 ? lab.variation+1 : 0);
+            responding?"true":"false",responding ? response_slot : 0);
+    if(lab.response_active && lab.response_at!=INT_MAX){
+        /* A rewind can leave generated inputs ahead of the current cursor.
+         * Keep the original end across subsequent parks inside that prefix. */
+        int through=lab_recorded_through();
+        if(lab.response_tape_through>through)through=lab.response_tape_through;
+        fprintf(f,"\"response_history\":{\"origin\":%d,\"through\":%d,\"slot\":%d},",
+                lab.record_origin,through,response_slot);
+    }
     fprintf(f,"\"retry_event\":%d,\"retry_from_draft\":%s,\"retry_resume\":%s,\"checkpoint_available\":%s,",
             named_retry.pending?named_retry.generation:0,named_retry.source==2?"true":"false",
             named_retry.resume?"true":"false",lab.saved.valid?"true":"false");
@@ -410,6 +422,7 @@ void pc_lab_setup(StartMeleeData* start)
     lab.promotion_frame=INT32_MIN;
     lab.online=-1;lab.frozen_stadium=-1;lab.assist=true;lab.speed=100; lab.slot=0; lab.opponent=0; lab.controlled=-1; lab.record_port=-1;
     lab.response_at=INT_MAX;
+    lab.force_at=INT_MAX;
     lab.fork_frame=lab.fork_port=-1;
     lab.earliest_change=INT32_MAX;
     lab.selected_port=-1;lab.takeover_frame=-1;lab.preview_cue=lab.preload_first=lab.loaded_through=INT32_MIN;
@@ -620,6 +633,7 @@ typedef enum { LAB_SEEK, LAB_RETRY, LAB_REPEAT, LAB_CHECKPOINT } LabSeekMode;
 static void lab_seek(int target,bool resume,LabSeekMode mode)
 {
     lab.response_active=lab.response_paused=false;
+    if(mode==LAB_RETRY || mode==LAB_REPEAT)lab.force_suppressed=false;
     bool named=mode==LAB_RETRY && named_retry.source;
     if(named){
         target=lab.loop_start;
@@ -893,6 +907,11 @@ static bool lab_first_input(LabPad sample,bool connected,int device,int frame)
     lab.input_connected=connected;lab.input_device=device;lab.input_latch=mask;
     return edge;
 }
+static void lab_take_control(int frame)
+{
+    lab.controlled=lab.selected_port;lab.takeover_frame=frame;
+    lab.dirty=true;
+}
 static void lab_changed_at(int frame,int port)
 {
     if(frame<lab.earliest_change)lab.earliest_change=frame;
@@ -917,19 +936,30 @@ static void lab_set_replay_input(int port,bool enabled)
         lab_message("Wait for replay playback before changing fighter inputs");return;
     }
     unsigned bit=1u<<port;
-    if(((replay_input.muted & bit)==0)==enabled)return;
+    if(((replay_input.muted & bit)==0)==enabled && !(enabled && lab.controlled==port))return;
     if(enabled)replay_input.muted &= ~bit;else replay_input.muted |= bit;
     replay_input.changed|=bit;
     replay_input.first[port]=lab.frame+1;replay_input.written[port]=lab.frame;
     if(enabled && (lab.controlled==port || (lab.gated && lab.selected_port==port))){
+        if(!lab.gated)lab.earliest_input=lab.first;
         lab.gated=true;lab.selected_port=lab.human=port;
-        lab.controlled=lab.takeover_frame=-1;lab.earliest_input=lab.frame+1;
-        review.overdub=review.had_takeover=false;
+        lab.controlled=lab.takeover_frame=-1;lab.force_suppressed=true;
+        review.overdub=false;
         lab.handoff_armed=false;lab_reset_gate();
     }
 }
 #include "frame_transport.inc"
 #include "frame_inputs.inc"
+
+/* Live ownership also replaces old edits and processed samples. A neutral
+ * report after the first button release still belongs to the controller. */
+static void lab_use_live_input(LabFrame* value,int port,int frame,LabPad pad)
+{
+    lab_replace_old_frame_edit(frame,port);
+    value->ports[port]=pad;
+    replay_input.live_tick|=1u<<port;
+    lab_changed_at(frame,port);
+}
 
 static void lab_clear_attempt_edits(void)
 {
@@ -972,7 +1002,7 @@ static bool lab_restore_parent(int target)
     lab.preload_next=0;
     while(lab.preload_next<LAB_PRELOAD_SLOTS && lab.preload[lab.preload_next].valid)
         lab.preload_next++;
-    review.mode=review.had_takeover=false;
+    review.mode=false;
     lab.gated=lab.handoff_armed=lab.restore_control=false;
     lab.controlled=lab.selected_port=lab.takeover_frame=lab.record_port=-1;
     lab.handoff=INT32_MAX-1;lab.start=lab.loop_start;
@@ -1005,9 +1035,24 @@ static void lab_command(const char* cmd,int a,int b)
     if(!strcmp(cmd,"switchtape")){lab_switch_tape(a,b);return;}
     if(!strcmp(cmd,"retrybase") && a>=0 && a<=2){named_retry.source=a;return;}
     if(!strcmp(cmd,"mixtracks")){lab.mix_tracks=a!=0;return;}
+    if(!strcmp(cmd,"inputfrom")){lab.earliest_input=a;return;}
+    if(!strcmp(cmd,"forceat")){
+        if(lab.force_at!=a)lab.force_suppressed=false;
+        lab.force_at=a;return;
+    }
     if(!strcmp(cmd,"responseat")){
         if(lab.response_at!=a)lab.response_active=false;
         lab.response_at=a;return;
+    }
+    if(!strcmp(cmd,"responsehistory")){
+        if(lab.gated && lab.response_at!=INT_MAX && a>=lab.first && a<=b && b<=lab.last){
+            lab.response_active=true;lab.record_origin=a;lab.response_tape_through=b;
+        }
+        return;
+    }
+    if(!strcmp(cmd,"responseslot")){
+        if(lab.response_active && lab.opponent==6 && a>=0 && a<=LAB_SLOT_COUNT)lab.variation=a-1;
+        return;
     }
     if(!strcmp(cmd,"ackretry")){if(a==named_retry.generation)named_retry.pending=false;return;}
     if(!strcmp(cmd,"loadcheckpoint")){
@@ -1141,13 +1186,14 @@ static void lab_command(const char* cmd,int a,int b)
     if(!strcmp(cmd,"handoff")){lab.handoff=a;lab.handoff_armed=true;return;}
     if(!strcmp(cmd,"disarm")){
         lab.response_active=false;
-        review.overdub=review.had_takeover=false;
+        review.overdub=false;
         lab.gated=false;lab.selected_port=-1;lab.controlled=-1;lab.takeover_frame=-1;
         lab.handoff=INT32_MAX-1;lab.handoff_armed=false;return;
     }
     if((!strcmp(cmd,"arm") || !strcmp(cmd,"arm_at")) && a>=0 && a<4 && lab.port_present[a]){
+        if(lab.selected_port!=a)lab.force_suppressed=false;
         lab.response_active=false;
-        review.overdub=review.had_takeover=false;
+        review.overdub=false;
         lab_stop_recording();lab.gated=true;lab.selected_port=lab.human=a;
         lab.controlled=-1;lab.earliest_input=!strcmp(cmd,"arm_at")?b:lab.first;
         lab.handoff=INT32_MAX-1;lab.handoff_armed=false;lab.takeover_frame=-1;
@@ -1204,9 +1250,14 @@ static void lab_command(const char* cmd,int a,int b)
         int target=a<lab.first?lab.first:(a>last?last:a);
         lab_stop_recording();
         if(lab_rewind_frame(target,target)){
+            /* An absolute scrub supersedes earlier frame taps, including
+             * those queued while the previous seek was still in flight. */
+            review.read=review.write;
+            review.held_direction=0;review.repeating=false;
+            frozen_pad.down_pending=false;
             /* The cursor may cross a recorded intervention. Read its inputs
              * from the tape and wait for a new edge on the selected side. */
-            lab.controlled=lab.takeover_frame=-1;review.had_takeover=false;
+            lab.controlled=lab.takeover_frame=-1;
             if(lab.gated)lab_reset_gate();
         }
         return;
@@ -1320,11 +1371,15 @@ bool pc_lab_online(void){return pc_lab_active() && lab.online;}
 bool pc_lab_active(void) { return lab.active && lab.in_match; }
 bool pc_lab_frame_ready(void) { return pc_lab_active() && lab.ready && (!lab.seeking || review.transition) && !lab.parked; }
 bool pc_lab_audio_ready(void) { return pc_lab_frame_ready() && !lab.seeking && !lab.stepping && !lab.paused && lab.speed<=100; }
-/* A recorded clip repeats while its input stream is untouched. Once a player
- * takes over or starts recording, the attempt can grow past the clip end. */
+/* Loop when playback reaches the out point. A scrub, frame step or trim can
+ * already have placed the cursor beyond it. Play from there through the rest
+ * of the match, including a game-ending tick, without retargeting the cue. */
 static bool lab_looping_playback(void)
 {
-    return lab.looping && (!lab.timeline || (lab.pristine && !(review.retained && review.fork_port>=0) && lab.controlled<0 && !lab.recording));
+    if(!lab.looping)return false;
+    if(!lab.timeline)return true;
+    return lab.frame<=lab.end && lab.pristine && !(review.retained && review.fork_port>=0) &&
+           lab.controlled<0 && !lab.recording;
 }
 static void lab_repeat(void)
 {
@@ -1401,6 +1456,10 @@ bool pc_lab_prepare_tick(void)
     lab.slow_count=0;
     bool historical=lab_logged_tick();
     unsigned routes=lab_new_input_routes(next);
+    /* A locked lead-in temporarily plays the selected recording even if
+     * its switch was off before retry. Other fighters keep their routes. */
+    if(lab.gated && lab.controlled<0 && (next<lab.earliest_input || lab.seeking))
+        routes &= ~(replay_input.muted & (1u<<lab.selected_port));
     unsigned muted=routes & replay_input.muted;
     replay_input.live_tick=replay_input.source_tick=0;
     if(!lab_logged_tick() && !lab.gated && !lab.seeking && lab.handoff_armed && next>=lab.handoff){
@@ -1412,22 +1471,24 @@ bool pc_lab_prepare_tick(void)
     if(!lab.hold_tape && (editor_step || lab.controlled>=0 || lab.recording || (lab.gated && !lab.seeking))){
         int port;bool connected=lab_physical(next,&physical,&port);
         if(review.interactive)physical.buttons &= ~LAB_TRANSPORT_BUTTONS;
-        if(!review.transition && lab.gated && lab.controlled<0 && lab_first_input(physical,connected,port,next) && !editor_step){
-            lab.controlled=lab.selected_port;lab.takeover_frame=next;lab.dirty=true;
+        if(!lab.seeking && !review.transition && !lab.awaiting_host && !lab.recording && lab.gated && lab.controlled<0){
+            bool edge=lab_first_input(physical,connected,port,next);
+            bool due=!lab.force_suppressed && lab.force_at!=INT_MAX && next>=lab.force_at && next>=lab.earliest_input;
+            if((edge && !editor_step) || due)lab_take_control(next);
         }
     }
-    if(!lab.seeking && !editor_step && lab.gated && lab.controlled<0 && (muted & (1u<<lab.selected_port))){
-        lab.controlled=lab.selected_port;lab.takeover_frame=next;lab.dirty=true;
+    if(!lab.seeking && lab.gated && lab.controlled<0 && (muted & (1u<<lab.selected_port))){
+        lab_take_control(next);
     }
-    /* Sample the live edge before deciding to wrap. This also makes a
-     * single-frame cue stay on screen and accept input at the cue. An
-     * explicit seek can still traverse either side of the loop bounds. */
+    /* A single-frame cue stays on screen and accepts input at the cue.
+     * An inspected take can extend past the source. Play its retained
+     * inputs to the same frame that inspection and stepping can reach. */
     if(!muted && !lab.seeking && !lab.stepping && ((lab_looping_playback() && next>lab.end) ||
-       (lab.controlled<0 && !lab.recording && lab.timeline && next>lab.last))){
+       (lab.controlled<0 && !lab.recording && !historical && lab.timeline && next>lab.last))){
         if(lab_looping_playback() && !(lab.gated && lab.controlled>=0) &&
            (lab.end>repeat_start || (lab.timeline && lab.preview_cue==INT32_MIN && lab.end==repeat_start))){
             if(lab.frame!=repeat_start)lab_repeat();
-            else if(lab.stepping){lab.stepping=false;lab.paused=true;lab.dirty=true;}
+            else lab_status(false);  /* No further tick will publish this one-frame cue. */
             return false;
         }
         lab.paused=true;lab.dirty=true;return false;
@@ -1442,7 +1503,7 @@ bool pc_lab_prepare_tick(void)
     lab.generated_inputs=0;
     LabFrame value={0};
     if(lab.timeline && next>=lab.first && next<=lab.last)value=lab.timeline[next-lab.first];
-    if(historical && !editor_step && !review.overdub && !review.transition && (lab.recording || lab.controlled>=0) && lab_input_mask(physical,0)){
+    if(historical && !review.overdub && !review.transition && ((!editor_step && lab.recording) || lab.controlled>=0)){
         /* Replace this fighter's inputs, keeping the recorded opponent's
          * future so another pass can be played against the earlier take. */
         lab_invalidate_frame_history(next);review.overdub=true;
@@ -1450,22 +1511,20 @@ bool pc_lab_prepare_tick(void)
     if(historical)value=lab.attempt[next-lab.first];
     if(historical && (!review.overdub || review.transition || editor_step)){
         if(review.fork_port>=0 && next==review.fork)lab_changed_at(next,review.fork_port);
-        if(lab.gated && review.had_takeover && next==review.takeover){
-            lab.controlled=lab.selected_port;lab.takeover_frame=next;
-        }
     }else if(!editor_step && lab.recording){
-        value.ports[lab.record_port]=physical;
-        lab_changed_at(next,lab.record_port);
+        lab_use_live_input(&value,lab.record_port,next,physical);
     }else if(!editor_step && !lab.seeking){
         if(lab.controlled>=0){
-            value.ports[lab.controlled]=physical;
-            lab_changed_at(next,lab.controlled);
+            lab_use_live_input(&value,lab.controlled,next,physical);
         }
         int other=lab_other();
         bool due=lab.response_at==INT_MAX ? lab.controlled>=0 : lab.gated && next>=lab.response_at;
+        /* A resumed attempt carries the actual generated inputs on its tape.
+         * Play them unchanged, then continue the same loop at its old phase. */
+        if(lab.response_active && next<=lab.response_tape_through)due=false;
         if(due && lab_has_response() && !(replay_input.muted & (1u<<other))){
             if(!lab.response_active){
-                lab.response_active=true;lab.record_origin=next;
+                lab.response_active=true;lab.record_origin=next;lab.response_tape_through=next-1;
                 lab_pick_variation();lab.dirty=true;
             }
             LabPad base=lab.opponent==0 ? value.ports[other] : lab_reply(other,next);
@@ -1499,7 +1558,12 @@ bool pc_lab_prepare_tick(void)
             if(review.authority>=next)lab_invalidate_frame_history(next);
         }
     }
-    if(editor_step)lab_carry_editor_input(next,frozen_pad.editor_port,value.ports[frozen_pad.editor_port],physical);
+    if(editor_step){
+        /* The physical pad is routed to the other fighter's editor. The
+         * controlled fighter still owns this tick, with no buttons held. */
+        if(lab.controlled>=0)lab_use_live_input(&value,lab.controlled,next,(LabPad){0});
+        lab_carry_editor_input(next,frozen_pad.editor_port,physical);
+    }
     lab_apply_pad_edits(next,&value);
     lab.current=value;
     bool intr=OSDisableInterrupts();

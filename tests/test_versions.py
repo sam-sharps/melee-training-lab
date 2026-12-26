@@ -374,7 +374,12 @@ class VariationPickerTests(unittest.TestCase):
                         baseline = None
                         for dirty in (False, True, False):
                             ui.display(dict(state, engine=dict(engine, modified_attempt=dirty)))
-                            window.update_idletasks()
+                            # On Windows the native map/resize notifications
+                            # arrive on the event queue after idle layout.
+                            if window.tk.call("tk", "windowingsystem") == "win32":
+                                window.update()
+                            else:
+                                window.update_idletasks()
                             self.assertTrue(ui.practice.winfo_ismapped())
                             self.assertEqual(bool(ui.version_box.winfo_ismapped()), dirty or row is saved)
                             bounds = [(w.winfo_rootx(), w.winfo_rooty(), w.winfo_width(), w.winfo_height())

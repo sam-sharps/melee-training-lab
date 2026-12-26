@@ -125,14 +125,6 @@ def _family(lab, rows, selected):
     return family
 
 
-def shared_title(row):
-    if row["kind"] == "bookmark" and not row.get("custom_title"):
-        for line in (row.get("notes") or "").splitlines():
-            if line.strip():
-                return line.strip()
-    return row["title"]
-
-
 def _slot_frames(path):
     size = path.stat().st_size
     if not size:
@@ -164,7 +156,10 @@ def _encode(archive, lab, family, selected):
             settings.pop("opponent_frame", None)
         if settings.get("opponent_start") == "input":
             settings.pop("opponent_start")
-        entry = dict(title=shared_title(row), notes=row.get("notes", ""), date=row.get("date", ""),
+        for point in ("input_unlock", "force_at"):
+            if settings.get(point) is None:
+                settings.pop(point, None)
+        entry = dict(title=row["title"], notes=row.get("notes", ""), date=row.get("date", ""),
                      port=row["port"], marker=row["marker"], start=start, end=end,
                      settings=settings, weights=lab.weights_for(row), files={})
         if not mark:

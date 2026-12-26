@@ -56,6 +56,8 @@ class ColdDiscard(unittest.TestCase):
 
     def session(self):
         lab = object.__new__(LabSession)
+        self.row.update(first_frame=self.first, last_frame=7, marker=0)
+        lab.settings = dict(lead_seconds=0, end_offset=7/60, takeover_offset=0, input_unlock=3, force_at=4)
         lab.active = self.row, self.source, None, None, {}
         lab.engine = Mock(directory=self.run)
         lab.engine.wait_ack.return_value = dict(frame=self.cursor, paused=True)
@@ -92,6 +94,7 @@ class ColdDiscard(unittest.TestCase):
         lab.discard_restored_inputs(self.cursor, 1, (self.cursor, 1), {"frame": self.cursor})
         saved = self.workspace.get(self.row, "practice")
         self.assertNotIn("branch", saved)
+        self.assertEqual(saved["armed_from"], 3)
         self.assertIsNone(saved["fork_frame"])
         lab.engine.command.assert_called_once_with("park", 1)
         lab.open.assert_called_once_with(False, self.row, hosted=True, saved=saved)

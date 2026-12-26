@@ -677,7 +677,9 @@ static void lab_reset_after_switch(int common,int target,int human)
     memset(&named_retry,0,sizeof named_retry);
     lab_reset_input_routes(0,target);
     lab_leave_review();
-    review.connected=review.mode=review.had_takeover=false;
+    frozen_pad.editor_port=-1;
+    lab.force_at=INT_MAX;lab.force_suppressed=false;
+    review.connected=review.mode=false;
     lab_pad_edit_count=0;
     lab.human=human;lab.controlled=lab.selected_port=lab.takeover_frame=lab.record_port=-1;
     lab.gated=lab.handoff_armed=lab.restore_control=lab.stepping=lab.should_resume=false;

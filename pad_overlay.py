@@ -992,9 +992,8 @@ class InputOverlay:
         if route == self.edit_route:
             return
         old, self.edit_route = self.edit_route, route
-        # Parking clears the native editor override. Send a reset only when
-        # closing this game's editor, so switching never waits for a no-op.
-        if target is not None or (old and old[:2] == route[:2] and old[2] is not None):
+        # A warm switch reuses this process, including its last editor route.
+        if target is not None or (old and old[1] == route[1] and old[2] is not None):
             desk.send("edit_port", owner=route[0], pid=route[1], port=-1 if target is None else target)
 
     def close_editor(self):

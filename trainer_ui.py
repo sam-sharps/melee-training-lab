@@ -17,9 +17,10 @@ from pathlib import Path
 from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
 
 from app_updates import ASSETS as UPDATE_ASSETS, UpdateMenu
-from situation_file import EXTENSION as SITUATION_EXTENSION, shared_title
-from clip_timeline import ClipTimeline
-from preview_settings import elapsed_time
+from situation_file import EXTENSION as SITUATION_EXTENSION
+from clip_timeline import ClipTimeline, FORCE, UNLOCK
+from library_list import LibraryList
+from preview_settings import elapsed_time, input_window
 from embedded_game import NativeViewport
 from engine_session import read_json, write_json
 from game_setup import has_retail_engine, prepare_game, profile_directory, select_iso
@@ -193,7 +194,6 @@ def fit_row_pair(names, width, measure, separator):
     for i, name in enumerate(names):
         limit = max(available // 2, available - widths[1 - i])
         if widths[i] > limit:
-            # A title may be the entire first line of a long note.
             low, high = 0, len(name)
             while low < high:
                 middle = (low + high + 1) // 2
@@ -206,8 +206,8 @@ def fit_row_pair(names, width, measure, separator):
     return join(shortened)
 
 
-def library_labels(rows, format_names=" vs. ".join):
-    """Keep names, notes and repeat marks recognizable across library filters."""
+def library_labels(rows, format_names=" vs. ".join, format_heading=None):
+    """Use explicit titles and match details, independent of the player's notes."""
     labels, groups = {}, defaultdict(list)
     short = {"Captain Falcon": "Falcon", "Mr. Game & Watch": "G&W", "Donkey Kong": "DK",
              "Ice Climbers": "ICs", "Jigglypuff": "Puff", "Ganondorf": "Ganon"}
@@ -222,8 +222,7 @@ def library_labels(rows, format_names=" vs. ".join):
             lines = [title, format_names(names), detail] if names else [title, detail]
             labels[row["id"]] = "\n".join(lines)
             continue
-        note = next((line.strip() for line in (row.get("notes") or "").splitlines() if line.strip()), "")
-        heading = row.get("custom_title") or note or matchup or title
+        heading = row.get("custom_title") or matchup or title
         try:
             day = datetime.fromisoformat(row["date"].replace("Z", "+00:00")).astimezone().date()
         except (KeyError, ValueError, TypeError, AttributeError):
@@ -237,7 +236,8 @@ def library_labels(rows, format_names=" vs. ".join):
         for row, day in marks:
             context = day.strftime(date_format) if day and len(days) > 1 else ""
             contexts[context].append(row)
-        people = format_names(names) if names else ""
+        formatter = format_heading if heading == matchup and format_heading else format_names
+        people = formatter(names) if names else ""
         for context, entries in contexts.items():
             entries.sort(key=lambda r: (r.get("date") or "", r.get("path") or "", r.get("marker", 0), r["id"]))
             for ordinal, row in enumerate(entries, 1):
@@ -300,7 +300,7 @@ class SessionWorker(threading.Thread):
             action, params = task
             # A burst can arrive while a previous practice switch is saving
             # or opening. Preserve every other operation in FIFO order.
-            if action in ("select", "switch", "enter", "version"):
+            if action in ("select", "switch", "enter", "version", "seek"):
                 while True:
                     try:
                         following = self.tasks.get_nowait()
@@ -309,7 +309,8 @@ class SessionWorker(threading.Thread):
                     if following is None:
                         self.tasks.put(None)
                         break
-                    if following[0] != action:
+                    if following[0] != action or (action == "seek" and
+                            following[1].get("target") != params.get("target")):
                         next_task = following
                         break
                     self.results.put((action, params, None, None))
@@ -758,6 +759,7 @@ class PracticePane(ttk.Frame):
         self.selected = {}
         self.pending = 0
         self.dragging = False
+        self.scrub_playing = None
         self.pending_trim = None
         self.expanded = False
         self.fighters = {}
@@ -944,6 +946,7 @@ class PracticePane(ttk.Frame):
         if self.drag_job is not None:
             self.root.after_cancel(self.drag_job)
         self.drag_job = self.drag_target = self.drag_sent = None
+        self.scrub_playing = None
 
     def stage_frame(self, frame, phase):
         engine = self.state.get("engine", {})
@@ -951,18 +954,20 @@ class PracticePane(ttk.Frame):
             self.cancel_drag_seek()
             self.app.player.reset_picture()
             self.drag_origin = self.clip_timeline.frame
-            if engine.get("modified_attempt"):
-                self.app.player.hold_native(self.drag_origin)
+            self.app.player.hold_native(self.drag_origin)
             if not engine.get("paused"):
                 self.send("pause")
+        # A seek pauses at its destination. Until the engine catches up,
+        # Space and Play must act on that destination, not the old snapshot.
+        self.scrub_playing = False
         if self.drag_job is not None:
             self.root.after_cancel(self.drag_job)
             self.drag_job = None
         self.dragging = phase in ("begin", "drag")
-        self.drag_target = frame
-        self.time_text.set(self.frame_clock(frame))
         if phase == "cancel":
             frame = self.drag_origin
+        self.drag_target = frame
+        self.time_text.set(self.frame_clock(frame))
         self.app.player.picture(frame, original=not engine.get("modified_attempt"))
         if self.dragging:
             # Paint instantly from the source cache. An idle pointer resolves to an exact frame.
@@ -988,7 +993,8 @@ class PracticePane(ttk.Frame):
         before = self.clip_timeline.frame
         if phase == "commit" and not self.dragging:
             state = self.state.get("engine", {})
-            if state.get("paused") and not state.get("seeking") and abs(frame-before) == 1:
+            if (self.scrub_playing is None and state.get("paused") and not state.get("seeking")
+                    and abs(frame-before) == 1):
                 self.send("step" if frame > before else "backstep")
                 return
         self.stage_frame(frame, phase)
@@ -1109,7 +1115,7 @@ class PracticePane(ttk.Frame):
         off = []
         for port, name in participants:
             if port in self.replay_inputs:
-                plays = not (muted & (1 << port))
+                plays = engine.get("takeover", -1) != port and not (muted & (1 << port))
                 if self.replay_inputs[port].get() != plays:
                     self.replay_inputs[port].set(plays)
                 if not plays:
@@ -1163,7 +1169,10 @@ class PracticePane(ttk.Frame):
                                     foreground="#944211" if mismatch else MUTED)
         if bool(hint) != bool(self.feedback.winfo_manager()):
             self.feedback.grid() if hint else self.feedback.grid_remove()
-        frozen = bool(engine.get("frame_mode"))
+        ready = engine.get("presentation_ready", engine.get("ready")) and not engine.get("seeking") and not self.app.transition
+        if (ready and not self.dragging and not self.app.pending) or engine.get("error"):
+            self.scrub_playing = None
+        frozen = bool(engine.get("frame_mode")) and self.scrub_playing is not True
         paused = self.paused()
         plain_pause = paused and not frozen
         self.pause_button.configure(text="Play" if paused else "Pause",
@@ -1171,13 +1180,14 @@ class PracticePane(ttk.Frame):
         frame_text = "Start · Resume" if frozen else "Frame mode" if paused else "Start · Freeze"
         if self.frame_button.cget("text") != frame_text:
             self.frame_button.configure(text=frame_text, image="" if plain_pause else self.shortcut_icons["start"])
-        ready = engine.get("presentation_ready", engine.get("ready")) and not engine.get("seeking") and not self.app.transition
         can_route = ready and "replay_muted" in engine and not self.app.pending_selection and not recording
         self.replay_button.state(["!disabled" if can_route else "disabled"])
         self.frame_button.state(["selected" if frozen else "!selected"])
         for button in (*self.fighters.values(), self.pause_button, self.speed_button, self.back_button,
                        self.step_button, self.frame_button, self.retry_button):
             button.state(["!disabled" if ready else "disabled"])
+        if self.scrub_playing is not None and not self.dragging:
+            self.pause_button.state(["!disabled"])
         frame = engine.get("frame")
         trimmable = (recorded and ready and not self.app.pending_selection and frame is not None and
                      self.selected.get("first_frame", frame) <= frame <= self.selected.get("last_frame", frame))
@@ -1189,13 +1199,15 @@ class PracticePane(ttk.Frame):
         self.save_changes_button.state(["!disabled" if can_save and engine.get("modified_attempt") else "disabled"])
         self.edits_button.state(["!disabled" if ready and paused and engine.get("first_edit") is not None
                                  else "disabled"])
-        if self.selected and frame is not None and not self.dragging and not engine.get("seeking"):
+        if (self.selected and frame is not None and not self.dragging and not engine.get("seeking")
+                and self.scrub_playing is None):
             first, last, mark, start, _, end = bounds(self.selected, settings)
             if self.selected.get("path") or self.selected.get("asset"):
                 if (start, end) == self.pending_trim or not self.pending:
                     self.pending_trim = None
                 if self.pending_trim is not None:
                     start, end = self.pending_trim
+                self.clip_timeline.set_input_window(*input_window(settings, start, end))
                 self.clip_timeline.set_range(first, last, mark, start, end,
                                              preload_start=engine.get("scrub_start", start), review=review,
                                              moments=self.state.get("marked_frames", ()))
@@ -1580,16 +1592,41 @@ class PracticePane(ttk.Frame):
         return label
 
     def build_practice(self, tab):
-        self.takeover_label = self.section(tab, 0, "Earliest input")
+        self.takeover_label = self.section(tab, 0, "Takeover timing")
         self.timing_help = self.description(tab, 1, "")
-        self.takeover_when = self.description(tab, 2, "")
-        self.takeover_when.configure(foreground=TEAL, font=("Segoe UI", 10, "bold"))
         self.gate_controls = ttk.Frame(tab, style="Card.TFrame")
-        self.gate_controls.grid(row=3, column=0, sticky="w", pady=(0, 6))
-        self.set_gate = ttk.Button(self.gate_controls, text="Use current frame", command=self.takeover_here)
-        self.set_gate.pack(side="left", padx=(0, 6))
-        self.clear_gate = ttk.Button(self.gate_controls, text="Clip start", width=0, command=lambda: self.takeover_here(start=True))
-        self.clear_gate.pack(side="left")
+        self.gate_controls.grid(row=2, column=0, sticky="ew", pady=(0, 6))
+        self.gate_controls.columnconfigure(0, weight=1)
+        self.lock_here = ttk.Button(self.gate_controls, text="Lock until here, then take over",
+                                   width=0, command=lambda: self.takeover_here("both"))
+        self.lock_here.grid(row=0, column=0, sticky="ew", pady=(3, 2))
+        self.point_controls = {}
+        for index, (key, label, color, hint) in enumerate((
+            ("input_unlock", "Allow input from", UNLOCK, "Ignore gameplay inputs before this frame."),
+            ("force_at", "End recording at", FORCE, "Take over here, even with no input."),
+        )):
+            top = 1 + 3 * index
+            header = ttk.Frame(self.gate_controls, style="Card.TFrame")
+            header.grid(row=top, column=0, sticky="ew", pady=(10, 2))
+            ttk.Label(header, text=label, style="Card.TLabel", foreground=color,
+                      font=("Segoe UI", 10, "bold")).pack(side="left")
+            value = ttk.Label(header, style="Card.TLabel", foreground=INK)
+            value.pack(side="right")
+            self.description(self.gate_controls, top + 1, hint)
+            controls = ttk.Frame(self.gate_controls, style="Card.TFrame")
+            controls.grid(row=top + 2, column=0, sticky="ew")
+            controls.columnconfigure(1, weight=1)
+            buttons = []
+            for col, (text, action) in enumerate((
+                ("−1", -1), ("Set here", 0), ("+1", 1), ("Clear", None)
+            )):
+                button = ttk.Button(controls, text=text, width=0, padding=(6, 4),
+                                    command=lambda k=key, a=action: self.takeover_here(k, a))
+                button.grid(row=0, column=col, sticky="ew", padx=(0 if col == 0 else 4, 0))
+                buttons.append(button)
+            self.point_controls[key] = value, buttons
+        self.takeover_when = self.description(tab, 3, "")
+        self.takeover_when.configure(foreground=TEAL, font=("Segoe UI", 10, "bold"))
         self.timed_btn = ttk.Button(tab, text="Restart clip", command=self.restart_practice, style="Accent.TButton")
         self.timed_btn.grid(row=4, column=0, sticky="ew", pady=(4, 3))
         self.restart_note = self.description(tab, 5, "")
@@ -1615,13 +1652,13 @@ class PracticePane(ttk.Frame):
             apply.grid(row=0, column=2, padx=(4, 0))
             self.timing_widgets[key] = row, spin, apply
 
-    def takeover_here(self, start=False):
-        _, _, marker, cue, _, end = bounds(self.selected, self.state["settings"])
-        frame = cue if start else self.clip_timeline.frame
-        if not cue <= frame <= end:
-            self.app.notify("Choose a frame inside the clip.")
-            return
-        self.send("settings", takeover_offset=(frame - marker) / FPS)
+    def takeover_here(self, point, action=0):
+        engine = self.state.get("engine") or {}
+        if action:
+            change = dict(delta=action)
+        else:
+            change = dict(frame=self.clip_timeline.frame if action == 0 else None)
+        self.send("input_window", id=self.selected["id"], pid=engine.get("pid"), point=point, **change)
 
     def restart_practice(self, mode=None):
         engine = self.state.get("engine") or {}
@@ -2040,6 +2077,11 @@ class PracticePane(ttk.Frame):
         if self.app.transition or self.app.pending_selection:
             return
         engine = self.state.get("engine", {})
+        if action == "toggle_pause" and self.scrub_playing is not None and engine.get("running"):
+            if not self.dragging:
+                self.scrub_playing = not self.scrub_playing
+                self.send("resume" if self.scrub_playing else "pause")
+            return
         if engine.get("running") and not engine.get("presentation_ready", engine.get("ready")):
             return
         if not self.state.get("engine", {}).get("running"):
@@ -2051,6 +2093,8 @@ class PracticePane(ttk.Frame):
         self.send(action)
 
     def paused(self):
+        if self.scrub_playing is not None:
+            return not self.scrub_playing
         eng = self.state.get("engine", {})
         return (
             eng.get("paused") is True or str(eng.get("status", "")).lower() == "paused"
@@ -2082,9 +2126,9 @@ class PracticePane(ttk.Frame):
                 self.set_end_button.pack_forget()
                 self.clip_timeline.grid_remove()
                 self.scale.grid()
-            self.takeover_label.configure(text="Earliest input" if recorded else "Drill timing")
+            self.takeover_label.configure(text="Takeover timing" if recorded else "Drill timing")
             self.timing_help.configure(text=(
-                "Scrub to the first frame where you want control. Restart below to play the lead-in. Your first input from that frame takes over."
+                "Your first input replaces the recording. Scrub to set an exact handoff or adjust the two points separately."
                 if recorded else "Choose your fighter below the game. Set when the other fighter responds in Opponent behavior."))
             self.timing_heading.configure(text="Scrubbing" if recorded else "Loop length")
             self.timing_detail.configure(text=(
@@ -2226,17 +2270,41 @@ class PracticePane(ttk.Frame):
             self.draw_opponent(eng, s, recorded, ready, player, other, opponent)
             return
 
-        _, _, _, cue, gate, end = bounds(item, s)
-        delay = min(end, max(cue, gate)) - cue if recorded else 0
-        distance = f"{delay} frame" + ("" if delay == 1 else "s")
-        when = f"{distance} ({delay / FPS:.2f}s) after clip start" if delay else "From clip start"
-        self.takeover_when.configure(text=when)
-        frame = eng.get("frame")
-        self.set_gate.state(["!disabled" if ready and frame is not None and cue <= frame <= end else "disabled"])
-        self.clear_gate.state(["!disabled" if ready else "disabled"])
+        if recorded:
+            self.takeover_label.configure(text=f"{player} · P{port + 1}")
+            _, _, _, cue, _, end = bounds(item, s)
+            frame = self.clip_timeline.frame
+            can_set = ready and frame is not None and cue <= frame <= end and cue < end
+            self.lock_here.state(["!disabled" if can_set else "disabled"])
+            unlock, force = input_window(s, cue, end)
+            for key, at, default in (("input_unlock", unlock, "Any time"), ("force_at", force, "Off")):
+                value, buttons = self.point_controls[key]
+                value.configure(text=default if at is None else f"Frame {at}")
+                earlier, here, later, clear = buttons
+                here.state(["!disabled" if can_set else "disabled"])
+                earlier.state(["!disabled" if ready and at is not None and at > cue + 1 else "disabled"])
+                later.state(["!disabled" if ready and at is not None and at < end else "disabled"])
+                clear.state(["!disabled" if ready and at is not None else "disabled"])
+            if eng.get("takeover") == port:
+                summary = f"You control {player}. Restart to try the timing again."
+            elif eng.get("replay_muted", 0) & (1 << port):
+                summary = (f"Replay off. You take over at frame {unlock}." if unlock is not None
+                           else "Replay off. You control this fighter from the start.")
+            elif eng.get("force_suppressed") and force is not None:
+                summary = "Replay back on. Restart to use the handoff again."
+            elif force is not None and force == unlock:
+                summary = f"Replay until frame {force}, then you play."
+            elif force is not None:
+                summary = (f"First input from frame {unlock}, or automatic at {force}." if unlock is not None
+                           else f"First input or frame {force}, whichever comes first.")
+            elif unlock is not None:
+                summary = f"First input from frame {unlock} takes over."
+            else:
+                summary = "Play at any time with your first input."
+            self.takeover_when.configure(text=summary)
         self.timed_btn.state(["!disabled" if ready else "disabled"])
         self.timed_btn.configure(text=f"Restart as {player}")
-        self.restart_note.configure(text="Choose which fighter to play below the game." if recorded else "")
+        self.restart_note.configure(text="Restart to try your timing from the clip start." if recorded else "")
 
     def draw_opponent(self, eng, s, recorded, ready, player, other, opponent):
         slots = self.occupied()
@@ -2711,8 +2779,8 @@ class TrainerApp:
                 foreground=[("disabled", "#79888c"), ("!disabled", TEAL)],
             )
         self.library_font = tkfont.Font(root=self.root, font=self.font)
-        style.configure("Library.Treeview", font=self.library_font,
-                        rowheight=max(47, self.library_font.metrics("linespace") * 3 + 6))
+        self.library_heading_font = self.library_font.copy()
+        self.library_heading_font.configure(weight="bold")
         style.map(
             "Treeview",
             background=[("selected", TINT)],
@@ -2868,20 +2936,12 @@ class TrainerApp:
         list_frame.grid(row=4, column=0, sticky="nsew")
         list_frame.rowconfigure(0, weight=1)
         list_frame.columnconfigure(0, weight=1)
-        self.library = ttk.Treeview(
-            list_frame,
-            style="Library.Treeview",
-            columns=("situation",),
-            show="",
-            selectmode="browse",
-            height=10,
-        )
-        self.library.column("situation", width=240, minwidth=120)
+        self.library = LibraryList(list_frame, font=self.library_font, heading_font=self.library_heading_font)
         self.library.grid(row=0, column=0, sticky="nsew")
         self.library_name_width = 230
 
         def fit_library(event):
-            width = max(1, event.width - 12)
+            width = max(1, event.width - 20)
             if width == self.library_name_width:
                 return
             self.library_name_width = width
@@ -2891,7 +2951,7 @@ class TrainerApp:
                     if identity in labels:
                         self.library.set(identity, "situation", self.filed_label(self.items[identity], labels[identity]))
 
-        self.library.bind("<Configure>", fit_library)
+        self.library.bind("<Configure>", fit_library, add="+")
         bar = ttk.Scrollbar(list_frame, orient="vertical", command=self.library.yview)
         self.library.configure(yscrollcommand=bar.set)
         bar.grid(row=0, column=1, sticky="ns")
@@ -2903,9 +2963,12 @@ class TrainerApp:
         filt.bind("<Escape>", self.clear_library_filters)
         self.library.bind("<Escape>", self.clear_library_filters)
         self.library.bind("<<TreeviewSelect>>", self.choose)
-        self.library.bind("<Double-1>", lambda _: self.toggle_playback())
+        self.library.bind("<Double-1>", self.play_library_row)
         self.library.bind("<F2>", self.rename_library_row)
         self.library.bind("<Button-3>", self.library_context)
+        if self.library.tk.call("tk", "windowingsystem") == "aqua":
+            self.library.bind("<Button-2>", self.library_context)
+            self.library.bind("<Control-Button-1>", self.library_context)
         self.library.bind("<Shift-F10>", self.library_context)
         self.library.bind("<Menu>", self.library_context)
         self.count = tk.StringVar()
@@ -2987,11 +3050,33 @@ class TrainerApp:
         self.player.grid(row=2, column=0, sticky="nsew")
         self.player.canvas.hide_game("Choose a situation")
         self.practice = PracticePane(self.player, self, self.player.canvas, self.panel_pages["tools"])
-        library = self.panel_pages["library"]
+        self.build_details(self.panel_pages["library"])
+
+    def build_details(self, library):
+        self.title_id = self.title_timer = None
+        self.title_baseline = ""
+        self.queued_titles = {}
+        self.title_drafts = {}
+        self.title_edit = tk.StringVar(master=library)
+        self.title_status = tk.StringVar(master=library)
+        self.title_caption = tk.StringVar(master=library, value="Situation title")
+        field = ttk.Frame(library, style="Card.TFrame")
+        field.grid(row=6, column=0, sticky="ew", pady=(6, 0))
+        field.columnconfigure(0, weight=1)
+        ttk.Label(field, textvariable=self.title_caption, style="Card.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(field, textvariable=self.title_status, style="CardDim.TLabel").grid(row=0, column=1, sticky="e")
+        self.title_editor = ttk.Entry(field, textvariable=self.title_edit, font=self.library_heading_font,
+                                      width=1, state="disabled")
+        self.title_editor.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(3, 0))
+        self.title_edit.trace_add("write", self.title_modified)
+        self.title_editor.bind("<FocusOut>", self.commit_title)
+        self.title_editor.bind("<Return>", self.commit_title)
+        self.title_editor.bind("<Escape>", self.revert_title)
+        self.title_editor.bind("<Control-s>", self.commit_title)
         note_heading = ttk.Frame(library, style="Card.TFrame")
         self.note_heading = note_heading
         note_heading.grid(row=7, column=0, sticky="ew", pady=(6, 3))
-        ttk.Label(note_heading, text="Situation notes", style="Card.TLabel").pack(
+        ttk.Label(note_heading, text="Notes", style="Card.TLabel").pack(
             side="left"
         )
         self.note_status = tk.StringVar()
@@ -3020,6 +3105,72 @@ class TrainerApp:
         self.note_editor.bind("<FocusOut>", lambda _: self.flush_notes())
         self.note_editor.bind("<Control-s>", self.save_notes_key)
         self.note_editor.bind("<Tab>", self.next_focus)
+        if self.root.tk.call("tk", "windowingsystem") == "aqua":
+            self.title_editor.bind("<Command-s>", self.commit_title)
+            self.note_editor.bind("<Command-s>", self.save_notes_key)
+
+    def title_modified(self, *_):
+        if not self.title_id:
+            return
+        if self.title_timer:
+            self.root.after_cancel(self.title_timer)
+        self.title_status.set("Editing…")
+        self.title_timer = self.root.after(550, self.commit_title)
+
+    def set_title_text(self, identity, title):
+        self.title_id = None
+        self.title_edit.set(title)
+        self.title_editor.xview_moveto(0)
+        self.title_id = identity
+
+    def revert_title(self, _event=None):
+        if self.title_timer:
+            self.root.after_cancel(self.title_timer)
+            self.title_timer = None
+        self.set_title_text(self.title_id, self.queued_titles.get(self.title_id, self.title_baseline))
+        self.title_status.set("Saving…" if self.title_id in self.queued_titles else "")
+        return "break"
+
+    def commit_title(self, event=None, *, leaving=False):
+        if self.title_timer:
+            self.root.after_cancel(self.title_timer)
+            self.title_timer = None
+        identity = self.title_id
+        if not identity:
+            return "break"
+        value = self.title_edit.get().strip()
+        if not value:
+            # Leave the field empty while the player is typing a replacement.
+            if event or leaving:
+                return self.revert_title()
+            self.title_status.set("Enter a title")
+            return "break"
+        if (event or leaving) and self.title_edit.get() != value:
+            self.set_title_text(identity, value)
+        if value != self.queued_titles.get(identity, self.title_baseline):
+            self.title_drafts[identity] = self.queued_titles[identity] = value
+            self.title_status.set("Saving…")
+            self.send("rename_situation", id=identity, title=value, inline=True)
+        elif identity not in self.queued_titles:
+            self.title_status.set("")
+        return "break"
+
+    def display_title(self, row):
+        identity, saved = row.get("id"), row.get("title", "")
+        if identity not in self.queued_titles and self.title_drafts.get(identity) == saved:
+            self.title_drafts.pop(identity, None)
+        if identity == self.title_id:
+            if (identity in self.queued_titles or self.title_timer or saved == self.title_baseline
+                    or self.title_edit.get().strip() != self.title_baseline):
+                return
+        else:
+            self.commit_title(leaving=True)
+        self.title_caption.set("Variation title" if row.get("kind") == "version" else "Situation title")
+        self.title_baseline = saved
+        self.title_editor.configure(state="normal" if identity else "disabled")
+        self.set_title_text(identity, self.title_drafts.get(identity, saved))
+        self.title_status.set("Saving…" if identity in self.queued_titles else "")
+
     def next_focus(self, event):
         event.widget.tk_focusNext().focus_set()
         return "break"
@@ -3040,6 +3191,7 @@ class TrainerApp:
         self.note_timer = self.root.after(450, self.flush_notes)
 
     def flush_notes(self):
+        self.commit_title(leaving=True)
         if self.note_timer is not None:
             self.root.after_cancel(self.note_timer)
             self.note_timer = None
@@ -3351,7 +3503,7 @@ class TrainerApp:
                 parent=self.root,
             ):
                 return
-        title = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", shared_title(source)).strip(" .") or "Situation"
+        title = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", source["title"]).strip(" .") or "Situation"
         path = filedialog.asksaveasfilename(
             parent=self.root, title="Share situation and saved variations",
             initialfile=title[:100] + SITUATION_EXTENSION, defaultextension=SITUATION_EXTENSION,
@@ -3483,6 +3635,11 @@ class TrainerApp:
         if selected in self.items and selected != self.library_anchor(current):
             self.choose_situation(selected)
 
+    def play_library_row(self, event):
+        if self.library.identify_row(event.y) in self.library.selection():
+            self.toggle_playback()
+        return "break"
+
     def focus_library_results(self, _event=None):
         results = self.library.get_children()
         if results:
@@ -3491,6 +3648,7 @@ class TrainerApp:
             self.library.focus(first)
             self.library.selection_set(first)
             self.library.see(first)
+            self.choose()
         return "break"
 
     def selected_library_row(self):
@@ -3645,10 +3803,10 @@ class TrainerApp:
         lines = label.split("\n")
         if len(lines) < 3:
             lines.append("")
-        title = row["kind"] != "bookmark" or row.get("custom_title") or (row.get("notes") or "").strip()
+        title = row["kind"] != "bookmark" or row.get("custom_title")
         index = 0 if lines[2] and title else 2
         separator = "  [" if lines[index] else "["
-        measure = self.library_font.measure
+        measure = (self.library_heading_font if index == 0 else self.library_font).measure
         lines[index] = fit_row_pair((lines[index], folder), self.library_name_width - measure("]"),
                                      measure, separator) + "]"
         return "\n".join(lines)
@@ -3658,7 +3816,9 @@ class TrainerApp:
             return
         needle = self.search.get().casefold().strip()
         kind = KINDS[self.filter.get()]
-        labels = library_labels(self.items.values(), self.format_library_names)
+        labels = library_labels(self.items.values(), self.format_library_names,
+                                lambda pair: fit_row_pair(pair, self.library_name_width,
+                                                          self.library_heading_font.measure, " vs. "))
         terms = re.findall(r"\bmark \d+\b|\S+", " ".join(needle.split()))
 
         def matches(row):
@@ -3798,6 +3958,15 @@ class TrainerApp:
                     else:
                         self.form.failed("The situation changed. Read its recordings again.")
                 continue
+            if (action == "rename_situation" and params.get("inline")
+                    and self.queued_titles.get(params["id"]) == params["title"]):
+                identity = params["id"]
+                del self.queued_titles[identity]
+                if identity == self.title_id:
+                    if not error:
+                        self.title_baseline = params["title"]
+                    if self.title_edit.get().strip() == params["title"]:
+                        self.title_status.set("Could not save" if error else "Saved")
             if (
                 action == "notes"
                 and self.queued_notes.get(params["id"]) == params["text"]
@@ -3885,6 +4054,7 @@ class TrainerApp:
                     self.notify(f"Moved to {destination}")
                 if action == "delete":
                     self.note_drafts.pop(params["id"], None)
+                    self.title_drafts.pop(params["id"], None)
                     label = "Variation deleted" if params.get("expected_kind") == "version" else "Situation deleted"
                     self.notify(state.get("delete_warning") or label)
                 if action == "save":
@@ -3987,6 +4157,7 @@ class TrainerApp:
         item = self.selected
         self.display_versions(state.get("versions", ()), sid)
         self.display_note(sid or None, state.get("notes", ""))
+        self.display_title(item)
         family_root = (
             self.items.get(item.get("root_id"), {})
             if item.get("kind") == "version"

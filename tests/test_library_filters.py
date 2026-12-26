@@ -66,11 +66,55 @@ class LibraryFilterTests(unittest.TestCase):
         picker.event_generate("<<ComboboxSelected>>")
         self.pump()
 
+    def test_independent_title_and_notes_follow_the_row_during_a_fast_switch(self):
+        ui = self.ui
+        ui.note_id = ui.note_timer = None
+        ui.note_drafts, ui.queued_notes, ui.note_baseline = {}, {}, ""
+        ui.build_details(ui.library.master.master)
+        ui.display_note("fox", "")
+        ui.display_title(ui.items["fox"])
+        ui.title_edit.set("Low recovery")
+        ui.note_editor.insert("1.0", "Time the reverse up B")
+        self.pump()
+        ui.display_note("late", "Try again")
+        ui.display_title(ui.items["late"])
+        self.assertEqual(ui.title_caption.get(), "Variation title")
+        self.assertEqual(ui.title_edit.get(), "Cover high late")
+        self.assertEqual(ui.note_editor.get("1.0", "end-1c"), "Try again")
+        self.assertEqual(ui.send.call_count, 2)
+        ui.send.assert_any_call("rename_situation", id="fox", title="Low recovery", inline=True)
+        ui.send.assert_any_call("notes", id="fox", text="Time the reverse up B")
+        ui.display_note("fox", "")
+        ui.display_title(ui.items["fox"])
+        self.assertEqual(ui.title_edit.get(), "Low recovery")
+        self.assertEqual(ui.note_editor.get("1.0", "end-1c"), "Time the reverse up B")
+        ui.title_edit.set("  ")
+        ui.commit_title(leaving=True)
+        self.assertEqual(ui.title_edit.get(), "Low recovery")
+        self.assertEqual(ui.send.call_count, 2)
+
+    def test_notes_are_searchable_without_changing_the_library_heading(self):
+        ui = self.ui
+        ui.items["fox"]["notes"] = "Test the reverse up B"
+        ui.search.set("reverse")
+        ui.draw_library()
+        self.assertEqual(ui.library.get_children(), ("fox",))
+        self.assertEqual(ui.library.set("fox", "situation").splitlines()[0], "At the ledge")
+
     def pick_type(self, label):
         picker = self.ui.kind_picker
         picker.set(label)
         picker.event_generate("<<ComboboxSelected>>")
         self.pump()
+
+    def test_both_players_fit_the_bold_bookmark_heading(self):
+        ui = self.ui
+        ui.items = {"match": dict(id="match", kind="bookmark", player="Marth", opponent="Fox",
+                                  player_name="WWWWWWWWWWWWWWWWW", opponent_name="MMMMMMMMMMMMMMMM")}
+        ui.draw_library()
+        names = ui.library.set("match", "situation").splitlines()[0]
+        self.assertLessEqual(ui.library_heading_font.measure(names), ui.library_name_width)
+        self.assertIn("… vs. M", names)
 
     def test_wide_names_share_the_row_and_remain_searchable_in_full(self):
         ui = self.ui

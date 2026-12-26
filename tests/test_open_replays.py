@@ -19,6 +19,16 @@ class OpenReplayTests(unittest.TestCase):
         self.lab = LabSession(self.profile, scan=False)
         self.addCleanup(lambda: self.lab.close())
 
+    def test_full_match_stops_at_end_and_only_loops_when_trimmed(self):
+        self.lab.command("open_replay", path=self.file)
+        full = self.lab.selection()
+        self.lab.use_settings(full)
+        self.assertFalse(self.lab.practice_loop(full))
+        self.lab.set_clip_range(full, 10, 90)
+        self.assertTrue(self.lab.practice_loop(full))
+        self.lab.set_clip_range(full, -123, 1100)
+        self.assertFalse(self.lab.practice_loop(full))
+
     def test_whole_game_needs_no_button_press_folder_or_player_code(self):
         self.lab.default_settings["connect_code"] = "OTHER#1"
         original = self.file.read_bytes()

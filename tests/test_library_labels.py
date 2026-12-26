@@ -26,9 +26,7 @@ class LibraryRows(unittest.TestCase):
         self.assertEqual(labels["b"], "Marth vs. Falco\nYoshi’s Story · Mark 2")
         self.assertEqual(library_labels(reversed(rows)), labels)
         self.second["notes"] = "\n  Cover the platform tech  \nTry a later aerial"
-        labels = library_labels(rows)
-        self.assertEqual(labels["b"], "Cover the platform tech\nYoshi’s Story · Marth vs. Falco")
-        self.assertEqual(labels["a"], "Marth vs. Falco\nYoshi’s Story")
+        self.assertEqual(library_labels(rows), labels)
         self.assertTrue(labels["c"].startswith("Jump to ledge\n"))
 
     def test_named_bookmark_keeps_matchup_and_stage_when_notes_change(self):

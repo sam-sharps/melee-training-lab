@@ -24,15 +24,15 @@ Press **D-pad ↓** once while playing a match in Slippi. When the trainer scans
 
 Select a situation to open its game, timeline, fighters and notes together. A new situation opens paused at its clip start. By default that is six seconds before your bookmark, with the preceding 30 seconds prepared for scrubbing. Returning to a saved attempt restores its position and recorded inputs.
 
-The first participating fighter is selected by default. Press **Play**, **Space** with the player focused, or **Start** on the GameCube controller. Leave the controller neutral to watch both fighters follow the recording. Your first gameplay input takes control of the selected fighter on that frame. Select the other fighter beside the game to play their side at the current position. A GameCube controller in any socket on the Wii U adapter can control either fighter.
+The first participating fighter is selected by default. Press **Play**, **Space** with the player focused, or **Start** on the GameCube controller. Leave the controller neutral to watch both fighters follow the recording. Your first gameplay input replaces the selected fighter’s entire controller on that frame. Releasing everything gives you neutral. The other fighter continues their recording. Select the other fighter beside the game to play their side at the current position. A GameCube controller in any socket on the Wii U adapter can control either fighter.
 
-Pause or step to a frame and click **Set start here** below the timeline to make it the retry point. **Set end here** sets the last frame. Both controls keep the current playhead in place. You can also scrub and drag either edge of the highlighted clip. **Full game** expands the timeline beyond the clip. Select a handle or the playhead and use the keyboard arrows for one frame, or Shift+arrow for one second. Trims save per situation. An untouched recording loops back to the clip start when it reaches the end. Once you take control, your attempt can continue past that end.
+Pause or step to a frame and click **Set start here** below the timeline to make it the retry point. **Set end here** sets the last frame. Both controls keep the current playhead in place. You can also scrub and drag either edge of the highlighted clip. **Full game** expands the timeline beyond the clip. Select a handle or the playhead and use the keyboard arrows for one frame, or Shift+arrow for one second. Trims save per situation. A full match stops on its last frame. A marked or trimmed clip loops back to its start until you take control. Once you take control, your attempt can continue past that end.
 
 To take over in the middle of a move, pause, select **Play Marth** (or your fighter), then open **Replay inputs** below the game and uncheck that fighter. Resume or advance one frame. From the next frame, your fighter uses your controller, including neutral, while the other fighter keeps following their recording. You can turn either recording off independently. An unchecked fighter you aren’t controlling receives neutral inputs. Check a fighter again to resume their recorded inputs. **Save as new variation…** keeps a separate recording of the inputs you played.
 
 In a marked situation the timeline uses the bookmarked frame as zero. A full replay uses match time. Adjust playback speed with the rate menu beside Play. **Retry** and **D-pad ↓** return to the retry point and keep each fighter’s **Replay inputs** setting. With **Play Marth** selected and Marth’s recording unchecked, you control him from the first frame after that point. The timeline, fighter selection, transport and recording tools all operate on the same game.
 
-Switch between **Situations** and **Practice tools** in the right sidebar. Drag the divider to adjust the sidebar width. In **Situations**, type notes below the library. Notes save automatically. A bookmark uses the first line of its notes as its name until you give it a name of its own.
+Switch between **Situations** and **Practice tools** in the right sidebar. Drag the divider to adjust the sidebar width. Edit **Situation title** below the library to change the bold name in the list. With a variation selected, **Variation title** renames just that variation. Keep your analysis in **Notes**. Both fields save automatically and you can search either one.
 
 Select a library row and press **F2** to rename it. Right-click a row or use **Organize** to create a folder or move the situation and its variations together. In **All folders**, the folder appears on each filed row and a checkmark in the folder menu shows the selected row’s folder. You can search by folder name. To rename or delete a folder, select it in the folder filter and open **Organize**. Deleting a folder returns its situations to **Unfiled**.
 
@@ -59,9 +59,20 @@ Pick a tool in the right sidebar. **All tools** takes you back to the list. Choo
 - **Edit frame inputs** opens the same editor as clicking a controller over the game. Select a fighter to pause and change their inputs.
 - **Game overlays** lets you hide the controllers and the paused fighter states independently.
 - **Opponent behavior** lets you play against a saved recording, change how the opponent reacts or record a short loop. Leave the opponent checked under **Replay inputs**.
-- **Takeover timing** lets you watch a lead-in without taking over too soon. Scrub to a frame, click **Use current frame**, then **Restart as** your fighter. Your first input from that frame takes control. **Clip start** removes the delay. **Preload** adjusts how much of the replay to prepare for scrubbing next time. For a drill, this page sets the loop length.
+- **Takeover timing** lets you lock a lead-in or stop one fighter’s recording at an exact frame. **Preload** adjusts how much of the replay to prepare for scrubbing next time. For a drill, this page sets the loop length.
 - **Damage & checkpoints** changes either fighter’s percent for this attempt. **Set checkpoint** remembers the current game state. **Restore** pauses there. In a replay, **Retry** still goes to the clip start. In a drill it goes to your checkpoint. Keep a variation for anything you want to revisit after a restart.
 - **Fighter data** shows both fighters’ inputs, actions, hitboxes, shield health and jumps. Pick a skill under **Drill feedback** to see results such as L-cancel timing. **Situation default** scores built-in drills.
+
+### Practice from an exact frame
+
+Select your fighter, pause and scrub to the first frame you want to play. Open **Practice tools → Takeover timing**. Choose **Lock until here, then take over** and restart. The replay plays the lead-in even if you press buttons. On the selected frame, your controller takes over even if you do nothing.
+
+You can also set the two points independently with **Set here**.
+
+- **Allow input from** sets the blue lock marker. Starting on that frame, your first new gameplay input takes control.
+- **End recording at** sets the purple arrow. Your fighter follows the replay until your first input or this frame, whichever comes first. This leaves the recording itself intact.
+
+Use **−1** and **+1** to move a point by one frame. The clip start is already on screen, so the earliest playable frame is the next one. **Clear** removes a point. Each situation remembers its timing. Saving a new variation keeps the inputs you played and leaves its timing open so you can watch it back. Checking your fighter under **Replay inputs** resumes the recording for this attempt. Retry restores your timing.
 
 ### Try the same move against different recoveries
 

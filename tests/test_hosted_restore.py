@@ -29,6 +29,17 @@ class HostedRestore(unittest.TestCase):
         self.assertEqual(self.lab.recover_restore(at_target), at_target)
         self.assertIsNone(self.lab.restore_request)
 
+    def test_busy_seek_with_followup_commands_keeps_target_and_play_intent(self):
+        self.lab.request_restore("seek", 5414)
+        self.lab.restore_request["resume"] = True
+        self.lab.engine.command("speed", 50)
+        with patch("session.time.monotonic", return_value=15):
+            state = self.lab.recover_restore(self.state(2, CHECKPOINT_BUSY))
+        self.assertTrue(state["seeking"])
+        calls = [c.args for c in self.lab.engine.command.call_args_list]
+        self.assertEqual(calls[-2:], [("seek", 5414), ("play",)])
+        self.assertEqual(self.lab.presentation_ack, 4)
+
     def test_automatic_loop_recovers_its_cue_and_duplicate_errors_are_bounded(self):
         with patch("session.time.monotonic", return_value=2):
             self.assertTrue(

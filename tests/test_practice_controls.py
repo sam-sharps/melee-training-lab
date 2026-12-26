@@ -170,6 +170,10 @@ class PracticeControlsTests(unittest.TestCase):
         self.assertEqual([p.replay_menu.entrycget(i, "label") for i in (0, 1)],
                          ["Captain Falcon · P1", "Ice Climbers · P4"])
         self.assertTrue(all(v.get() for v in p.replay_inputs.values()))
+        self.show(pid=71, armed_port=-1, takeover=3, paused=True, replay_muted=0)
+        self.assertFalse(p.replay_inputs[3].get())
+        self.assertTrue(p.replay_inputs[0].get())
+        self.show(pid=71, armed_port=3, paused=True, replay_muted=0)
         p.replay_menu.invoke(1)
         self.app.send.assert_called_once_with("replay_input", id="recorded", pid=71, port=3, enabled=False)
         self.show(pid=71, armed_port=3, paused=True, replay_muted=8)
@@ -349,16 +353,36 @@ class PracticeControlsTests(unittest.TestCase):
         self.show(seeking=True)
         self.assertTrue(all(b.instate(["disabled"]) for b in p.input_buttons))
 
+    def test_play_immediately_after_scrubbing_uses_the_new_target(self):
+        p = self.pane
+        self.show(paused=False)
+        self.app.send.reset_mock()
+        p.clip_scrub(732, "begin")
+        p.clip_scrub(742, "commit")
+        self.assertTrue(p.paused())
+        p.transport("toggle_pause")
+        self.assertFalse(p.paused())
+        actions = [(c.args[0], c.kwargs.get("frame")) for c in self.app.send.call_args_list]
+        self.assertEqual(actions, [("pause", None), ("seek", 742), ("resume", None)])
+        p.transport("toggle_pause")
+        self.app.send.assert_called_with("pause")
+
     def test_timed_restart_uses_exact_playhead_and_confirms_discarding_edits(self):
         p = self.pane
         self.show(pid=24, paused=True)
         p.toggle_tools()
         p.show_tool("timing")
         p.clip_timeline.set_position(583)
-        p.set_gate.invoke()
-        self.app.send.assert_called_with("settings", takeover_offset=(583 - 900) / 60)
-        p.clear_gate.invoke()
-        self.app.send.assert_called_with("settings", takeover_offset=-6.0)
+        p.point_controls["input_unlock"][1][1].invoke()
+        self.app.send.assert_called_with("input_window", id="recorded", pid=24, point="input_unlock", frame=583)
+        p.lock_here.invoke()
+        self.app.send.assert_called_with("input_window", id="recorded", pid=24, point="both", frame=583)
+        self.state["settings"].update(input_unlock=583, force_at=583)
+        self.show(pid=24, paused=True)
+        p.point_controls["force_at"][1][2].invoke()
+        self.app.send.assert_called_with("input_window", id="recorded", pid=24, point="force_at", delta=1)
+        p.point_controls["input_unlock"][1][3].invoke()
+        self.app.send.assert_called_with("input_window", id="recorded", pid=24, point="input_unlock", frame=None)
         self.app.send.reset_mock()
         self.show(pid=24, paused=True, modified_attempt=True)
         p.timed_btn.invoke()

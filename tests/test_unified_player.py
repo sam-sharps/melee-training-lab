@@ -46,6 +46,16 @@ class UnifiedPlayerTests(unittest.TestCase):
             callback()
             app.root.after.assert_called_with(12, app.tick)
 
+    def test_seeking_far_from_the_clip_never_flashes_the_cue_poster(self):
+        player = SituationPlayer.__new__(SituationPlayer)
+        player.source_picture = False
+        player.canvas, player.source, player.images = Mock(), Mock(), Mock()
+        player.cue_file, player.cue, player.still = "cue.png", 41, None
+        player.source.nearest.return_value = (60, "near-cue.png")
+        self.assertIsNone(player.picture(890, original=True))
+        player.images.load.assert_not_called()
+        player.canvas.conceal.assert_not_called()
+
     def test_modified_attempt_never_draws_a_previous_source_frame(self):
         player = SituationPlayer.__new__(SituationPlayer)
         player.source_picture = True

@@ -33,6 +33,7 @@ from preview_settings import (
     clip_offsets,
     clip_timing,
     elapsed_time,
+    input_window,
     load_preview_preferences,
     preview_frames,
 )
@@ -112,6 +113,8 @@ DEFAULTS = {
     "lookback_seconds": DEFAULT_PREVIEW["lookback_seconds"],
     "preview_speed": DEFAULT_PREVIEW["speed"],
     "takeover_offset": -3.0,
+    "input_unlock": None,
+    "force_at": None,
     "end_offset": 3.0,
     "port": 0,
     "opponent_mode": "original",
@@ -127,7 +130,7 @@ DEFAULTS = {
 }
 DEFAULTS.update({name: 0 for name in RESPONSES})
 PLAY_SAVED_INPUTS = {
-    key: DEFAULTS[key] for key in ("opponent_mode", "opponent_tracks", "opponent_start", "opponent_frame", *RESPONSES)
+    key: DEFAULTS[key] for key in ("input_unlock", "force_at", "opponent_mode", "opponent_tracks", "opponent_start", "opponent_frame", *RESPONSES)
 }
 MACHINE_SETTINGS = {"replay_dir", "replay_dirs", "connect_code", "controller", "bookmark_sequence"}
 # The preview and practice share clip boundaries but offer different playback rates.
@@ -491,6 +494,10 @@ class LabSession:
         # The unified transport inherits an explicit practice speed first, then
         # the old preview choice for a row which only had preview preferences.
         explicit = self.prefs["situation_settings"].get(row["id"], {})
+        # Only migrate deliberate edits from the original timing tool. Its
+        # built-in -3 second default was never a lock on ordinary playback.
+        if "takeover_offset" in explicit and "input_unlock" not in explicit and "marker" in row:
+            settings["input_unlock"] = row["marker"] + round(explicit["takeover_offset"] * 60)
         if "speed" not in explicit and "preview_speed" in explicit and settings["speed"] == 100:
             settings["speed"] = explicit["preview_speed"]
         for key in MACHINE_SETTINGS:
@@ -917,9 +924,17 @@ class LabSession:
         end = point(settings["end_offset"])
         start = min(end, point(-settings["lead_seconds"]))
         handoff = min(end, max(start, point(settings["takeover_offset"])))
+        unlock, _ = input_window(settings, start, end)
+        if unlock is not None:
+            handoff = unlock
         return start, handoff, end
 
     def practice_loop(self, row):
+        # Reviewing a full match should finish on its final frame. As soon
+        # as either handle is trimmed, the range becomes a practice loop.
+        if row.get("kind") == "replay":
+            start, _, end = self.bounds(row)
+            return (start, end) != (row["first_frame"], row["last_frame"])
         return bool(row.get("path") or row.get("asset") or self.settings["loop"])
 
     def slots_dir(self, row):
@@ -1053,7 +1068,10 @@ class LabSession:
         if pending and (
             pending["directory"] != self.engine.directory
             or pending["ack"] != self.presentation_ack
-            or ack > pending["ack"]
+            # A follow-up command (e.g. speed, Pause) can be acknowledged
+            # alongside a busy seek. Losing its target here retries the clip
+            # from the beginning, potentially discarding a live attempt.
+            or (ack > pending["ack"] and state.get("error") != CHECKPOINT_BUSY)
         ):
             self.restore_request = pending = None
         if pending is None:
@@ -1083,6 +1101,8 @@ class LabSession:
                     pending["ack"] = self.engine.command(
                         pending["verb"], pending["frame"]
                     )
+                    if pending.get("resume"):
+                        pending["ack"] = self.engine.command("play")
                     self.presentation_ack = pending["ack"]
                     pending["next_attempt"] = now + 0.12
                 return dict(state, seeking=True, error="")
@@ -1434,6 +1454,16 @@ class LabSession:
         self.last_check = time.monotonic()
         return ref
 
+    def input_limits(self, row):
+        cue, _, end = self.playback_bounds(row)
+        unlock, force = input_window(self.settings, cue, end)
+        return (row["first_frame"] if unlock is None else unlock,
+                2147483647 if force is None else force)
+
+    def arm_player(self, row, port):
+        gate, _ = self.input_limits(row)
+        return ("arm_at", port, gate) if gate > row["first_frame"] else ("arm", port)
+
     def response_commands(self, row, *, draft=None):
         """A base track spans the match. Only reactions and loops have a trigger."""
         s = self.settings
@@ -1444,6 +1474,7 @@ class LabSession:
         elif s.get("opponent_start") == "frame":
             at = max(start + 1, min(s["opponent_frame"], end))
         commands = [("opponent", MODES[s["opponent_mode"]]), ("responseat", at)]
+        commands.append(("forceat", self.input_limits(row)[1]))
         commands.extend((name, s[name]) for name in RESPONSES)
         if row.get("path") or row.get("asset"):
             mixing = bool(s.get("opponent_tracks"))
@@ -1469,6 +1500,7 @@ class LabSession:
         if practice:
             commands.extend(self.response_commands(row, draft=draft))
         else:
+            commands.append(("forceat", 2147483647))
             commands.append(("opponent", 0))
             commands.extend((name, 0) for name in RESPONSES)
             commands.append(("handoff", WATCH_HANDOFF))
@@ -1530,22 +1562,49 @@ class LabSession:
         return bool(getattr(self, "hosted", False) and self.active and self.engine.running()
                     and self.engine.poll().get("state_protocol") == 1)
 
-    def remember_current_tape(self, *, closing=False):
+    def departure_state(self, *, saving=False):
+        """Resolve the last transport command before saving or leaving a game."""
+        state = self.engine.poll()
+        if not self.hosted or self.arrival or not state.get("ready"):
+            return state
+        # The UI can enqueue a switch directly after Pause, Step or a scrub.
+        # Sending holdtape in the same native poll would cancel queued steps,
+        # and we would remember the previous play/pause state.
+        if "ack" in state and state["ack"] < self.engine.seq:
+            state = self.engine.poll_ack(self.engine.seq, .12) or state
+        state = self.recover_restore(state)
+        if self.arrival or not state.get("seeking"):
+            return state
+        pending = self.restore_request
+        scrub = pending and pending["verb"] == "inspectframe"
         row, _, _, handoff, _ = self.active
-        state = self.recover_restore(self.engine.poll())
-        if self.arrival or not state.get("ready"):
-            # No controllable frame has arrived. Keep the last durable position.
-            return
-        if state.get("seeking"):
-            if not (self.branch_modified or self.from_branch or self.fork_origin(state)[1] >= 0):
-                return
+        # A clean scrub only needs a cursor. Use the requested frame directly
+        # so a quick switch doesn't wait for the entire invisible traversal.
+        # Never persist a startup seek or an in-progress simulation frame.
+        if (scrub and not saving and (row.get("path") or row.get("asset"))
+                and not self.from_branch and not self.needs_input_export(state)
+                and not state.get("replay_muted")):
+            cursor = self.version_cue(row, pending["frame"])
+            paused = not pending.get("resume")
+            self.save_practice_position(row, handoff, dict(state, frame=cursor, frame_mode=paused), paused)
+            return state
+        if scrub or state.get("frame_transport") or self.from_branch or self.needs_input_export(state):
+            # An editable take must arrive before exporting both the played
+            # prefix and any recorded future that the user rewound past.
             deadline = time.monotonic() + 20
             while state.get("seeking") and self.engine.running() and time.monotonic() < deadline:
                 time.sleep(.01)
                 state = self.recover_restore(self.engine.poll())
             if state.get("seeking"):
-                raise ValueError("The edited position is still being restored.")
-        paused = bool(state.get("paused")) and not self.play_on_show
+                raise ValueError("The current attempt is still seeking. Try again in a moment.")
+        return state
+
+    def remember_current_tape(self, *, closing=False):
+        row, _, _, handoff, _ = self.active
+        state = self.departure_state()
+        if self.arrival or not state.get("ready") or state.get("seeking"):
+            return
+        paused = bool(state.get("paused") or state.get("frame_mode")) and not self.play_on_show
         export = self.needs_input_export(state)
         try:
             commands = [("holdtape", 1)]
@@ -1685,7 +1744,7 @@ class LabSession:
             return
         c("watch")
         if practice:
-            c("arm_at", self.settings["port"], handoff)
+            c(*self.arm_player(row, self.settings["port"]))
         c("play")
 
     def control(self, port):
@@ -1710,8 +1769,7 @@ class LabSession:
             if changed:
                 self.opponent_track_title = ""
             commands = self.response_commands(row)
-            gate = state.get("armed_from", row["first_frame"])
-            commands.append(("arm_at", port, gate) if gate > row["first_frame"] else ("arm", port))
+            commands.append(self.arm_player(row, port))
         else:
             commands = [("opponent", 0), *((name, 0) for name in RESPONSES), ("disarm",)]
         settled = self.engine.wait_ack(self.engine.command_batch(commands))
@@ -1747,7 +1805,7 @@ class LabSession:
         # Include the player and gate in the arrival itself. A warm switch can
         # finish synchronously, before the caller gets another chance to arm.
         position = self.source_position(row, start, None, port)
-        position.update(paused=False, armed_from=handoff, handoff=handoff)
+        position.update(paused=False, armed_from=self.input_limits(row)[0], handoff=handoff)
         self.start_opponent_attempt(row, position, self.engine.poll())
 
     def start_opponent_attempt(self, row, position, state, *, retry=False):
@@ -1829,10 +1887,20 @@ class LabSession:
             # chosen side without replacing its future with a held/neutral pad.
             selected_port = port if port is not None else armed
             self.settings["port"] = selected_port
-            if port is None and saved.get("armed_port", -1) >= 0:
+            if self.settings.get("input_unlock") is not None:
+                commands.append(self.arm_player(self.active[0], selected_port))
+            elif port is None and saved.get("armed_port", -1) >= 0:
                 commands.append(("arm_at", armed, saved.get("armed_from", self.active[4]["first_frame"])))
             else:
                 commands.append(("arm", selected_port))
+            # Only a private draft resumes an existing timed response. A
+            # named variation or Retry starts from its own saved inputs.
+            history = saved.get("response_history")
+            if (self.from_branch and isinstance(history, dict)
+                    and all(type(history.get(k)) is int for k in ("origin", "through", "slot"))):
+                commands.append(("responsehistory", history["origin"], history["through"]))
+                if self.settings["opponent_mode"] == "random":
+                    commands.append(("responseslot", history["slot"]))
             self.active = (*self.active[:3], handoff, self.active[4])
         if saved.get("frame_mode") and not self.engine.poll().get("frame_mode"):
             commands.append(("framemode",))
@@ -1856,19 +1924,7 @@ class LabSession:
             self.active = None
             return
         row, _, _, handoff, _ = self.active
-        status = self.engine.poll()
-        if self.hosted:
-            status = self.recover_restore(status)
-        if (self.hosted and not self.arrival and status.get("seeking")
-                and (self.from_branch or self.branch_modified or self.fork_origin(status)[1] >= 0)):
-            # Finish an in-flight read-only traverse before exporting its frame
-            # and retained future. A clean speculative load can be retired immediately.
-            until = time.monotonic() + 20
-            while status.get("seeking") and self.engine.running() and time.monotonic() < until:
-                time.sleep(.015)
-                status = self.recover_restore(self.engine.poll())
-            if status.get("seeking"):
-                raise ValueError("The current attempt is still seeking. Try switching again in a moment.")
+        status = self.departure_state()
         # A rapid browse during initial loading must never replace a real saved
         # position with a frame from the invisible startup traversal.
         if (
@@ -1882,7 +1938,7 @@ class LabSession:
             self.active = None
             self.arrival = None
             return
-        paused = bool(status["paused"]) and not self.play_on_show
+        paused = bool(status["paused"] or status.get("frame_mode")) and not self.play_on_show
         export = self.needs_input_export(status)
         try:
             commands = [("park", 1), ("export",)] if export else [("park", 1)]
@@ -2013,7 +2069,10 @@ class LabSession:
         if self.from_branch:
             self.discard_restored_inputs(frame, port, origin, state)
             return
-        result = self.finish_frame_command([("discardfrom", frame, port)], frame)
+        # Discard restores the tape at the cut. Keep the user's timing for
+        # the next input and for every subsequent Retry.
+        gate, _ = self.input_limits(self.active[0])
+        result = self.finish_frame_command([("discardfrom", frame, port), ("inputfrom", gate)], frame)
         self.branch_modified = self.fork_origin(result)[1] >= 0
         self.last_damage = {p: info for p, info in self.last_damage.items() if info[0] < frame}
         if state.get("recording"):
@@ -2030,7 +2089,8 @@ class LabSession:
         saved["frame"] = frame
         if keep_prefix:
             saved.update(fork_frame=origin[0], fork_port=origin[1])
-        saved.update(armed_port=port, armed_from=saved["frame"] + 1, handoff=saved["frame"] + 1)
+        gate, _ = self.input_limits(row)
+        saved.update(armed_port=port, armed_from=gate, handoff=gate)
         engine = self.engine
         freeze = "holdtape" if self.supports_tape_switch() else "park"
         try:
@@ -2115,6 +2175,8 @@ class LabSession:
         elif self.loaded_branch:
             saved["branch"] = self.loaded_branch
         if saved.get("branch"):
+            if status.get("response_history"):
+                saved["response_history"] = status["response_history"]
             saved["damage"] = {
                 str(p): value
                 for p, (f, value) in self.last_damage.items()
@@ -2225,7 +2287,7 @@ class LabSession:
         seek = target != state["frame"] or (frame is not None and not state.get("paused"))
         port = min(p["port"] for p in setup["players"])
         adapter = self.settings["controller"] == "wii_u"
-        commands = [("human", port), *self.practice_commands(row, start, end, True), ("arm", port)]
+        commands = [("human", port), *self.practice_commands(row, start, end, True), self.arm_player(row, port)]
         commands.append(("pause",) if paused or seek else ("play",))
         try:
             promoted = engine.promote(row["id"], self.slots_dir(row), adapter, commands)
@@ -2343,7 +2405,7 @@ class LabSession:
                 port = min(p["port"] for p in self.active[4]["players"])
                 self.settings["port"] = port
                 self.manual = True
-                commands.append(("arm", port))
+                commands.append(self.arm_player(row, port))
             elif armed >= 0 and resume != warm["saved"]:
                 commands.append(("arm_at", armed, resume["armed_from"]))
                 self.active = (*self.active[:3], resume["handoff"], self.active[4])
@@ -2396,7 +2458,9 @@ class LabSession:
             elif name == "opponent_start":
                 if val not in ("input", "clip", "frame"):
                     raise ValueError("Choose when the opponent starts responding.")
-            elif name == "opponent_frame":
+            elif name in ("input_unlock", "force_at") and val is None:
+                pass
+            elif name in ("opponent_frame", "input_unlock", "force_at"):
                 if type(val) is not int or not -123 <= val <= 5_184_000:
                     raise ValueError("Choose a frame in the replay.")
             elif name == "opponent_tracks":
@@ -2437,9 +2501,39 @@ class LabSession:
             normalized[name] = val
         return normalized
 
+    def change_input_window(self, params):
+        row = self.practice_target(params)
+        key = params.get("point")
+        if key not in ("input_unlock", "force_at", "both") or not (row.get("path") or row.get("asset")):
+            raise ValueError("Choose a point on this recording.")
+        cue, _, end = self.playback_bounds(row)
+        unlock, force = input_window(self.settings, cue, end)
+        frame = params.get("frame")
+        if "delta" in params:
+            frame = unlock if key == "input_unlock" else force
+            delta = params["delta"]
+            if frame is None or type(delta) is not int or abs(delta) != 1:
+                raise ValueError("Set a frame before adjusting it.")
+            frame = max(cue + 1, min(end, frame + delta))
+        if frame is not None:
+            if type(frame) is not int or not cue <= frame <= end or cue >= end:
+                raise ValueError("Choose a frame inside the clip.")
+            frame = max(cue + 1, frame)
+        changes = {key: frame} if key != "both" else dict(input_unlock=frame, force_at=frame)
+        # Crossing the other boundary carries it along, so even an exact
+        # handoff can be nudged earlier or later without an inverted window.
+        if frame is not None:
+            if key == "input_unlock" and force is not None and frame > force:
+                changes["force_at"] = frame
+            if key == "force_at" and unlock is not None and frame < unlock:
+                changes["input_unlock"] = frame
+        self.edit_settings(changes)
+
     def edit_settings(self, values):
         normalized = self.validated_settings(values)
         row = self.all_rows().get(self.settings_id)
+        if row and "takeover_offset" in normalized and "input_unlock" not in normalized:
+            normalized["input_unlock"] = row["marker"] + round(60 * normalized["takeover_offset"])
         if row and normalized.keys() & {"lead_seconds", "lookback_seconds", "end_offset"}:
             updated = {**self.settings_for(row), **normalized}
             clip_timing(updated["lookback_seconds"], updated["lead_seconds"],
@@ -2475,12 +2569,17 @@ class LabSession:
                 self.engine.command_batch(self.response_commands(row))
             if values.keys() & {"lead_seconds", "takeover_offset", "end_offset", "loop"}:
                 self.update_practice_bounds(row, anchor="lead_seconds" in values)
+            if self.manual and values.keys() & {"input_unlock", "force_at"}:
+                unlock, force = self.input_limits(row)
+                self.engine.command_batch([("inputfrom", unlock), ("forceat", force)])
             if "port" in values:
                 c("human", self.settings["port"])
 
     def update_practice_bounds(self, row, *, anchor, keep_control=False):
         start, handoff, end = self.playback_bounds(row)
         changes = []
+        if row.get("kind") == "replay":
+            changes.append(("loop", int(self.practice_loop(row))))
         if anchor:
             changes.append(("anchor", start))
         if self.manual and self.settings.get("opponent_start") in ("clip", "frame"):
@@ -2489,7 +2588,10 @@ class LabSession:
         # Re-arming can stop a recording or erase a physical input that lands
         # between the status poll and this command. A visual trim only moves
         # clip boundaries. The existing player's gate lasts for this attempt.
-        if self.active[3] != handoff and not (keep_control and self.manual):
+        if self.manual and any(self.settings.get(key) is not None for key in ("input_unlock", "force_at")):
+            unlock, force = self.input_limits(row)
+            changes.extend([("inputfrom", unlock), ("forceat", force)])
+        elif self.active[3] != handoff and not (keep_control and self.manual):
             self.active = (*self.active[:3], handoff, self.active[4])
             self.handoff_checked = None
             self.handoff_fidelity = ""
@@ -2787,7 +2889,7 @@ class LabSession:
             raise ValueError("Select a situation before saving a variation.")
         if replace and (source.get("kind") != "version" or source["id"] not in self.personal):
             raise ValueError("Save a new variation to keep changes to Original.")
-        state = self.engine.poll()
+        state = self.departure_state(saving=True)
         if self.arrival or not state.get("ready") or state.get("seeking"):
             raise ValueError("Wait for the situation to finish loading.")
         if replace:
@@ -2808,6 +2910,8 @@ class LabSession:
         root_id = source.get("root_id", source["id"])
         title = source["title"] if replace else self.version_title(source, title)
         try:
+            if paused.get("seeking"):
+                raise ValueError("Wait for the situation to finish loading.")
             status = self.engine.wait_ack(self.engine.command("export"), 30)
             last = status["frame"]
             run = self.engine.directory
@@ -3209,6 +3313,8 @@ class LabSession:
                 return state
             elif action == "settings":
                 self.edit_settings(params)
+            elif action == "input_window":
+                self.change_input_window(params)
             elif action in ("enter", "switch"):
                 self.enter(
                     params.get("id", self.selected_id),
@@ -3276,9 +3382,11 @@ class LabSession:
                 self.engine.wait_ack(self.engine.command("clearslot", slot))
                 self.engine.persist_slots()
                 mode = self.settings["opponent_mode"]
+                # A rewound attempt can still depend on its selected loop
+                # even though the response is not active at this cursor.
+                chosen = before.get("response_slot") or before.get("response_history", {}).get("slot")
                 if (mode == "recorded" and self.settings["slot"] == slot
-                        or mode == "random" and (before.get("response_slot") == slot or
-                                                not self.slot_lengths(self.active[0]))):
+                        or mode == "random" and (chosen == slot or not self.slot_lengths(self.active[0]))):
                     self.edit_settings({"opponent_mode": "original"})
             elif action == "edit_port":
                 # Queued panel navigation can arrive after the previous native game closes.
@@ -3339,7 +3447,10 @@ class LabSession:
                 self.request_restore("retry")
             elif action in ("pause", "resume", "step", "backstep", "framemode"):
                 self.play_on_show = False
-                self.engine.command("play" if action == "resume" else action)
+                sent = self.engine.command("play" if action == "resume" else action)
+                if self.hosted and action in ("pause", "resume") and self.restore_request:
+                    self.restore_request.update(resume=action == "resume", ack=sent)
+                    self.presentation_ack = sent
             else:
                 raise ValueError(f"Unknown action: {action}")
             if self.hosted and action in (
