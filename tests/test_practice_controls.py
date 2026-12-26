@@ -353,6 +353,23 @@ class PracticeControlsTests(unittest.TestCase):
         self.show(seeking=True)
         self.assertTrue(all(b.instate(["disabled"]) for b in p.input_buttons))
 
+    def test_rapid_toggles_alternate_until_the_game_acknowledges_them(self):
+        p = self.pane
+        self.show(paused=True, ack=37, issued=37)
+        self.app.send.reset_mock()
+        p.transport("toggle_pause")
+        p.transport("toggle_pause")
+        p.transport("toggle_pause")
+        self.app.pending = 0
+        self.show(paused=True, ack=37, issued=40)
+        self.assertFalse(p.paused())
+        p.transport("toggle_pause")
+        self.show(paused=False, ack=40, issued=41)
+        self.assertTrue(p.paused())
+        self.show(paused=True, ack=41, issued=41)
+        self.assertIsNone(p.play_intent)
+        self.assertEqual([c.args[0] for c in self.app.send.call_args_list], ["resume", "pause"] * 2)
+
     def test_play_immediately_after_scrubbing_uses_the_new_target(self):
         p = self.pane
         self.show(paused=False)

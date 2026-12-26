@@ -759,7 +759,7 @@ class PracticePane(ttk.Frame):
         self.selected = {}
         self.pending = 0
         self.dragging = False
-        self.scrub_playing = None
+        self.play_intent = None
         self.pending_trim = None
         self.expanded = False
         self.fighters = {}
@@ -946,7 +946,7 @@ class PracticePane(ttk.Frame):
         if self.drag_job is not None:
             self.root.after_cancel(self.drag_job)
         self.drag_job = self.drag_target = self.drag_sent = None
-        self.scrub_playing = None
+        self.play_intent = None
 
     def stage_frame(self, frame, phase):
         engine = self.state.get("engine", {})
@@ -959,7 +959,7 @@ class PracticePane(ttk.Frame):
                 self.send("pause")
         # A seek pauses at its destination. Until the engine catches up,
         # Space and Play must act on that destination, not the old snapshot.
-        self.scrub_playing = False
+        self.play_intent = False
         if self.drag_job is not None:
             self.root.after_cancel(self.drag_job)
             self.drag_job = None
@@ -993,7 +993,7 @@ class PracticePane(ttk.Frame):
         before = self.clip_timeline.frame
         if phase == "commit" and not self.dragging:
             state = self.state.get("engine", {})
-            if (self.scrub_playing is None and state.get("paused") and not state.get("seeking")
+            if (self.play_intent is None and state.get("paused") and not state.get("seeking")
                     and abs(frame-before) == 1):
                 self.send("step" if frame > before else "backstep")
                 return
@@ -1170,9 +1170,13 @@ class PracticePane(ttk.Frame):
         if bool(hint) != bool(self.feedback.winfo_manager()):
             self.feedback.grid() if hint else self.feedback.grid_remove()
         ready = engine.get("presentation_ready", engine.get("ready")) and not engine.get("seeking") and not self.app.transition
-        if (ready and not self.dragging and not self.app.pending) or engine.get("error"):
-            self.scrub_playing = None
-        frozen = bool(engine.get("frame_mode")) and self.scrub_playing is not True
+        # The session worker can finish before the engine executes its last
+        # command. Keep toggling the requested state until that tick arrives.
+        settled = (ready and not self.dragging and not self.app.pending
+                   and engine.get("ack", 0) >= engine.get("issued", 0))
+        if settled or engine.get("error") or not engine.get("running"):
+            self.play_intent = None
+        frozen = bool(engine.get("frame_mode")) and self.play_intent is not True
         paused = self.paused()
         plain_pause = paused and not frozen
         self.pause_button.configure(text="Play" if paused else "Pause",
@@ -1186,7 +1190,7 @@ class PracticePane(ttk.Frame):
         for button in (*self.fighters.values(), self.pause_button, self.speed_button, self.back_button,
                        self.step_button, self.frame_button, self.retry_button):
             button.state(["!disabled" if ready else "disabled"])
-        if self.scrub_playing is not None and not self.dragging:
+        if self.play_intent is not None and not self.dragging:
             self.pause_button.state(["!disabled"])
         frame = engine.get("frame")
         trimmable = (recorded and ready and not self.app.pending_selection and frame is not None and
@@ -1200,7 +1204,7 @@ class PracticePane(ttk.Frame):
         self.edits_button.state(["!disabled" if ready and paused and engine.get("first_edit") is not None
                                  else "disabled"])
         if (self.selected and frame is not None and not self.dragging and not engine.get("seeking")
-                and self.scrub_playing is None):
+                and self.play_intent is None):
             first, last, mark, start, _, end = bounds(self.selected, settings)
             if self.selected.get("path") or self.selected.get("asset"):
                 if (start, end) == self.pending_trim or not self.pending:
@@ -2077,10 +2081,10 @@ class PracticePane(ttk.Frame):
         if self.app.transition or self.app.pending_selection:
             return
         engine = self.state.get("engine", {})
-        if action == "toggle_pause" and self.scrub_playing is not None and engine.get("running"):
+        if action == "toggle_pause" and self.play_intent is not None and engine.get("running"):
             if not self.dragging:
-                self.scrub_playing = not self.scrub_playing
-                self.send("resume" if self.scrub_playing else "pause")
+                self.play_intent = not self.play_intent
+                self.send("resume" if self.play_intent else "pause")
             return
         if engine.get("running") and not engine.get("presentation_ready", engine.get("ready")):
             return
@@ -2089,12 +2093,13 @@ class PracticePane(ttk.Frame):
                 self.app.choose_situation(self.selected["id"])
             return
         if action == "toggle_pause":
-            action = "resume" if self.paused() else "pause"
+            self.play_intent = self.paused()
+            action = "resume" if self.play_intent else "pause"
         self.send(action)
 
     def paused(self):
-        if self.scrub_playing is not None:
-            return not self.scrub_playing
+        if self.play_intent is not None:
+            return not self.play_intent
         eng = self.state.get("engine", {})
         return (
             eng.get("paused") is True or str(eng.get("status", "")).lower() == "paused"

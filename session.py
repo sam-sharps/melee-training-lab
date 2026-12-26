@@ -1187,6 +1187,7 @@ class LabSession:
         )
         if self.active and running:
             result["pid"] = self.engine.proc.pid
+            result["issued"] = self.engine.seq
             result["resync_active"] = self.last_assist
             result["opponent_track_title"] = self.opponent_track_title
             if stat.get("recording"):
