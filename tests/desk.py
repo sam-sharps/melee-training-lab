@@ -56,10 +56,10 @@ class DeskTestCase(unittest.TestCase):
     def clear_window(self):
         self.app.player.close()
         self.window.withdraw()
-        for job in self.window.tk.splitlist(self.window.tk.call("after", "info")):
-            self.window.after_cancel(job)
         for child in self.window.winfo_children():
             child.destroy()
+        for job in self.window.tk.splitlist(self.window.tk.call("after", "info")):
+            self.window.after_cancel(job)
 
     def callback_failed(self, kind, error, trace):
         self.failures.append(error)

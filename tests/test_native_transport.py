@@ -159,9 +159,10 @@ class NativeHandoff(TransportFixture):
         return self.wait(lambda s: s["paused"] and s["frame"] == frame, timeout=3)
 
     def pad(self, buttons=0, x=0, y=0, cx=0, cy=0, l=0, r=0):
-        pending = self.lab.engine.directory / "physical-live.tmp"
-        pending.write_bytes(struct.pack("<HbbbbBB", buttons, x, y, cx, cy, l, r))
-        os.replace(pending, pending.with_suffix(".bin"))
+        # Overwrite in place. While a file is being replaced, Windows can refuse
+        # to open it, which the game would see as an unplugged controller.
+        with (self.lab.engine.directory / "physical-live.bin").open("r+b") as live:
+            live.write(struct.pack("<HbbbbBB", buttons, x, y, cx, cy, l, r))
         # Give the adapter poll a chance to observe a release even when
         # locked input deliberately causes no change to the status file.
         time.sleep(.045)
