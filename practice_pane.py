@@ -510,10 +510,9 @@ class PracticePane(ttk.Frame):
             return
         self.app.details.save()
         box = Dialog(self.app, "Copy to a new situation")
-        box.field("title", "Name", self.selected.get("title", ""))
+        box.field("title", "Title", "", optional=True)
         box.notes(self.state.get("notes", ""))
         box.finish("Copy", lambda values: self.send("save", target="game", **values))
-        box.first.selection_range(0, "end")
 
     def discard_edits(self, first=False):
         desk = self.app

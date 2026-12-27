@@ -6,13 +6,15 @@ import tkinter as tk
 from tkinter import ttk
 
 from dialogs import NameDialog
-from library_labels import fit_row_pair, library_labels
+from library_labels import fit_row_pair, library_labels, situation_name
 from library_list import LibraryList
-from match_header import DELETE_LABELS
+from match_header import DELETE_LABELS, rename_label
 from ui_theme import list_fonts
 
 KINDS = {
     "All situations": "",
+    "Titled": "titled",
+    "Untitled": "untitled",
     "Has variations": "family",
     "Match bookmarks": "bookmark",
     "Opened replays": "replay",
@@ -23,8 +25,8 @@ KINDS = {
 }
 ALL_FOLDERS = ""
 SEARCHED = ("title", "player", "opponent", "player_name", "opponent_name", "connect_code", "opponent_code",
-            "notes", "opponent_character", "stage", "date", "kind", "path")
-LISTED = ("title", "custom_title", "folder_id", "hidden", "parent_id", "root_id", "kind", "stage", "date", "notes",
+            "notes", "opponent_character", "stage", "date", "kind", "path", "file_name")
+LISTED = ("title", "folder_id", "hidden", "parent_id", "root_id", "kind", "stage", "date", "notes",
           "player_name", "opponent_name", "connect_code", "opponent_code", "player", "opponent")
 
 
@@ -196,6 +198,10 @@ class LibraryPanel(ttk.Frame):
                 return False
             if kind == "family":
                 return row["id"] in families and family_matches(row)
+            if kind in ("titled", "untitled"):
+                # Drills come with their names, so they aren't among the situations someone titled.
+                return (row.get("kind") not in ("version", "drill") and bool(row.get("title")) == (kind == "titled")
+                        and family_matches(row))
             if kind:
                 return row.get("kind") == kind and matches(row)
             # Without a search, a situation stands in for its variations.
@@ -209,20 +215,22 @@ class LibraryPanel(ttk.Frame):
 
     def draw(self):
         needle, kind = self.needle, KINDS[self.kind.get()]
-        labels = library_labels(self.items.values(), self.format_names, self.format_heading)
+        labels = library_labels(self.items.values(), self.format_names)
         items = self.visible_rows(labels)
         rows = self.rows
         anchor = rows.view_anchor()
         if children := rows.get_children():
             rows.delete(*children)
         for item in items:
-            rows.insert("", "end", iid=item["id"], values=(self.filed_label(item, labels[item["id"]]),))
+            rows.insert("", "end", iid=item["id"], values=(self.filed_label(item, labels[item["id"]]),),
+                        tags=("titled",) if item.get("title") else ())
         filters = kind, needle, self.folder_id
         if items or filters == ("", "", ALL_FOLDERS):
             self.empty.grid_remove()
         else:
             self.empty_text.set(
                 "No matching situations" if needle else "No situations with variations" if kind == "family"
+                else f"No {kind} situations" if kind in ("titled", "untitled")
                 else "No hidden bookmarks" if kind == "hidden"
                 else "No situations in this folder" if self.folder_id != ALL_FOLDERS and not kind
                 else "No matching situations")
@@ -245,14 +253,11 @@ class LibraryPanel(ttk.Frame):
     def format_names(self, names):
         return fit_row_pair(names, self.name_width, self.font.measure, " vs. ")
 
-    def format_heading(self, names):
-        return fit_row_pair(names, self.name_width, self.heading_font.measure, " vs. ")
-
     def fit_names(self, event):
         width = max(1, event.width - 20)
         if width != self.name_width:
             self.name_width = width
-            labels = library_labels(self.items.values(), self.format_names, self.format_heading)
+            labels = library_labels(self.items.values(), self.format_names)
             for identity in self.rows.get_children():
                 if identity in labels:
                     self.rows.set(identity, "situation", self.filed_label(self.items[identity], labels[identity]))
@@ -266,8 +271,7 @@ class LibraryPanel(ttk.Frame):
         lines = label.split("\n")
         if len(lines) < 3:
             lines.append("")
-        title = row["kind"] != "bookmark" or row.get("custom_title")
-        index = 0 if lines[2] and title else 2
+        index = 0 if lines[2] and row.get("title") else 2
         separator = "  [" if lines[index] else "["
         measure = (self.heading_font if index == 0 else self.font).measure
         lines[index] = fit_row_pair((lines[index], folder), self.name_width - measure("]"), measure, separator) + "]"
@@ -368,7 +372,7 @@ class LibraryPanel(ttk.Frame):
         for child in menu.winfo_children():
             child.destroy()
         if item:
-            menu.add_command(label="Rename variation…" if item["kind"] == "version" else "Rename situation…",
+            menu.add_command(label=rename_label(item),
                              accelerator="F2", command=lambda: self.rename(item))
             if item.get("path") or item.get("asset"):
                 menu.add_command(label="Share situation…", command=lambda: app.share_situation(item))
@@ -406,14 +410,12 @@ class LibraryPanel(ttk.Frame):
         self.context_menu.tk_popup(x, y)
         return "break"
 
-    def heading_of(self, item):
-        return item.get("custom_title") or library_labels([item])[item["id"]].splitlines()[0]
-
     def rename(self, item):
         if item:
-            NameDialog(self.app, "Rename variation" if item["kind"] == "version" else "Rename situation", "Rename",
+            variation = item["kind"] == "version"
+            NameDialog(self.app, "Rename variation" if variation else "Situation title", "Save",
                        lambda name: self.app.send("rename_situation", id=item["id"], title=name),
-                       initial=self.heading_of(item))
+                       label="Name" if variation else "Title", initial=item.get("title", ""), optional=not variation)
         return "break"
 
     def new_folder(self, item):
@@ -423,7 +425,7 @@ class LibraryPanel(ttk.Frame):
             self.app.send("create_folder", name=name, situation_id=item["id"] if item and box.move.get() else None)
 
         box = NameDialog(self.app, "New folder", "Create folder", create, other_names=self.folder_names.values(),
-                         move_title=self.heading_of(family) if family else None)
+                         move_title=situation_name(family) if family else None)
 
     def rename_folder(self, identity):
         NameDialog(self.app, "Rename folder", "Rename",

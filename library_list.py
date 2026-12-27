@@ -30,6 +30,7 @@ class LibraryList(tk.Canvas):
                          borderwidth=0, highlightthickness=0, takefocus=True, yscrollincrement=1)
         self._rows = []
         self._labels = {}
+        self._titled = set()
         self._selected = self._focus = ""
         self._count = 0
         self._height = 0
@@ -49,15 +50,19 @@ class LibraryList(tk.Canvas):
             self.after_cancel(self._paint_job)
         super().destroy()
 
-    def insert(self, parent, index, *, iid, values):
+    def insert(self, parent, index, *, iid, values, tags=()):
+        """Rows tagged `titled` stand out from the ones named after their fighters."""
         self._rows.append(iid)
         self._labels[iid] = values[0]
+        if "titled" in tags:
+            self._titled.add(iid)
         self._refresh()
         return iid
 
     def delete(self, *items):
         removed = set(items)
         self._rows = [row for row in self._rows if row not in removed]
+        self._titled -= removed
         for key in removed:
             self._labels.pop(key, None)
         self.selection_remove(*items)
@@ -226,10 +231,12 @@ class LibraryList(tk.Canvas):
             if focused and key == self._focus:
                 self.create_rectangle(0, y, w-1, y+h-1, outline="#006f69", tags="focus")
             lines = self._labels[key].rstrip("\n").split("\n")[:3]
-            text_y = y + (h - self._title - (len(lines) - 1) * self._line) // 2
+            first_line = self._title if key in self._titled else self._line
+            text_y = y + (h - first_line - (len(lines) - 1) * self._line) // 2
             for line, text in enumerate(lines):
-                font = self.font if line else self.heading_font
-                color = "#495e6e" if line else "#005b59" if selected else "#16283b"
+                titled = not line and key in self._titled
+                font = self.heading_font if titled else self.font
+                color = "#005b59" if selected and not line else "#16283b" if titled else "#495e6e"
                 self.create_text(10, text_y, text=_fit(text, font, w-20), font=font, fill=color,
                                  anchor="nw", tags="detail" if line else "heading")
-                text_y += self._line if line else self._title
+                text_y += self._line if line else first_line

@@ -143,10 +143,10 @@ class FlatButton(tk.Label):
 
 
 def list_fonts(root):
-    """The library's regular and heading fonts."""
+    """The library's regular font, and the one for titles."""
     font = tkfont.Font(root=root, font=FONT)
     heading = font.copy()
-    heading.configure(weight="bold")
+    heading.configure(weight="bold", size=font.cget("size") + 1)
     return font, heading
 
 

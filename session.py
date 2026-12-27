@@ -28,6 +28,7 @@ from game_states import state_directory
 from fighter_recordings import RecordingTape, write_pair
 from session_commands import SessionCommands
 from situation_workspace import SituationWorkspace, source_version
+from library_labels import automatic_title
 from preview_settings import (
     DEFAULT_PREVIEW,
     PREVIEW_SPEEDS,
@@ -269,6 +270,7 @@ class LabSession(SessionCommands):
         self.opponent_track_title = ""
         self.personal = read_json(self.data / "situations.json", {})
         self.restore_replay_names()
+        self.clear_automatic_titles()
         self.notes = read_json(self.data / "notes.json", {})
         self.library_layout = read_json(self.data / "library-layout.json", {
             "titles": {}, "folders": {}, "membership": {},
@@ -391,11 +393,19 @@ class LabSession(SessionCommands):
                 # Standalone copies of old bookmarks retained these two fields.
                 row["player_name"] = row.get("name") or row.get("connect_code") or ""
 
+    def clear_automatic_titles(self):
+        """Older versions filled in titles from the fighters or the file name. Only keep what someone typed."""
+        for row in self.personal.values():
+            if row.get("kind") != "version" and automatic_title(row):
+                if row["kind"] == "replay":
+                    row["file_name"] = row["title"]
+                row["title"] = ""
+
     def library_row(self, row):
         identity = row["id"]
         root = row.get("root_id", identity)
         title = self.library_layout["titles"].get(identity)
-        return dict(row, title=title or row["title"], custom_title=title,
+        return dict(row, title=title or row["title"],
                     folder_id=self.library_layout["membership"].get(root),
                     hidden=root in self.library_layout.get("hidden", {}),
                     notes=self.notes.get(identity, row.get("notes", "")))
@@ -405,7 +415,6 @@ class LabSession(SessionCommands):
         # Folder membership belongs to the family. Name overrides belong to a
         # single library item. Neither is part of a copied recording.
         row = dict(source, **changes)
-        row.pop("custom_title", None)
         row.pop("folder_id", None)
         row.pop("hidden", None)
         return row
@@ -538,7 +547,7 @@ class LabSession(SessionCommands):
         if identity not in self.personal:
             player, opponent = setup["players"]
             first, last = setup["first_frame"], setup["last_frame"]
-            row = dict(id=identity, kind="replay", asset=asset, title=Path(path).stem,
+            row = dict(id=identity, kind="replay", asset=asset, title="", file_name=Path(path).stem,
                        player=player["character"], opponent=opponent["character"],
                        **replay_sources.replay_names(setup["players"], player["port"]),
                        stage=setup["stage"], stage_id=setup["stage_id"], date=setup.get("date") or now(),
@@ -566,11 +575,9 @@ class LabSession(SessionCommands):
             raise ValueError("Choose a frame inside the replay.")
         mark_id = f"moment-{source['asset']}-{frame}"
         if mark_id not in self.personal:
-            when = elapsed_time(frame - source["first_frame"], precise=True)
-            title = f"{source['player']} vs. {source['opponent']} · {when}"
             # A mark starts its own variation family on the original inputs.
             # Sharing the immutable tape also preserves it when the replay row is removed.
-            row = self.copy_situation(source, id=mark_id, kind="custom", title=title, notes="",
+            row = self.copy_situation(source, id=mark_id, kind="custom", title="", notes="",
                                       marker=frame, replay_id=identity, date=now())
             del row["practice_settings"]
             personal = {**self.personal, mark_id: row}
@@ -590,7 +597,7 @@ class LabSession(SessionCommands):
                 player_name=mark.get("player_name", mark.get("name") or mark.get("connect_code") or ""),
                 opponent_name=mark.get("opponent_name", mark["opponent"]),
             )
-            row["title"] = f"{row['player']} vs. {row['opponent']}"
+            row["title"] = ""
             rows[row["id"]] = row
         with self.lock:
             self.bookmarks = rows
@@ -2954,7 +2961,7 @@ class LabSession(SessionCommands):
         if not row:
             raise ValueError("This situation is no longer in the library.")
         title = title.strip() if isinstance(title, str) else ""
-        if not title:
+        if not title and row["kind"] == "version":
             raise ValueError("Enter a name.")
         if identity in self.personal:
             if title == row["title"]:
@@ -2963,11 +2970,14 @@ class LabSession(SessionCommands):
             write_json(self.data / "situations.json", personal)
             self.personal = personal
         else:
-            if title == row["custom_title"]:
+            titles = {key: value for key, value in self.library_layout["titles"].items() if key != identity}
+            if title:
+                titles[identity] = title
+            if titles == self.library_layout["titles"]:
                 return
-            self.save_library_layout(titles={**self.library_layout["titles"], identity: title})
+            self.save_library_layout(titles=titles)
         if self.active and self.active[0]["id"] == identity:
-            self.active = (dict(self.active[0], title=title), *self.active[1:])
+            self.active = (dict(self.active[0], title=self.all_rows()[identity]["title"]), *self.active[1:])
 
     def remove_saved(self, identity, *, expected_kind=None):
         removed = self.personal.get(identity)

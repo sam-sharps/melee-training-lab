@@ -70,7 +70,7 @@ class MatchHeaderTests(DeskTestCase):
 
     def test_manage_offers_only_what_applies_and_cancel_deletes_nothing(self):
         self.show(self.original)
-        self.assertEqual(self.labels(self.manage()), ["Rename situation…", "Copy to a new situation…"])
+        self.assertEqual(self.labels(self.manage()), ["Edit title…", "Copy to a new situation…"])
         self.show(self.saved)
         menu = self.manage()
         self.assertEqual(self.labels(menu), ["Rename variation…", "Copy to a new situation…", "Delete variation…"])

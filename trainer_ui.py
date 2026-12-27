@@ -19,6 +19,7 @@ from dialogs import BookmarkButtonsDialog, ConfirmDialog, Dialog, ReplayFoldersD
 from engine_session import read_json, write_json
 from frame_inputs import BUTTONS
 from game_setup import has_retail_engine, prepare_game, profile_directory, select_iso
+from library_labels import situation_name
 from library_panel import ALL_FOLDERS, LibraryPanel
 from match_header import MatchHeader
 from pad_overlay import InputOverlay, PadEditor
@@ -381,7 +382,7 @@ class TrainerApp:
         catalog = self.state.get("catalog", {})
         fighters, stages = catalog.get("fighters") or FIGHTERS, catalog.get("stages") or STAGES
         form = Dialog(self, "New situation")
-        form.field("title", "Name", "")
+        form.field("title", "Title", "", optional=True)
         for key, label, choices, preferred in (("player", "Player", fighters, "Fox"),
                                                ("opponent", "Opponent", fighters, "Marth"),
                                                ("stage", "Stage", stages, "Battlefield")):
@@ -433,7 +434,7 @@ class TrainerApp:
 
     def export_situation(self, item):
         source = self.items.get(item.get("root_id", item["id"]), item)
-        title = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", source["title"]).strip(" .") or "Situation"
+        title = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", situation_name(source)).strip(" .") or "Situation"
         path = filedialog.asksaveasfilename(
             parent=self.root, title="Share situation and saved variations",
             initialfile=title[:100] + SITUATION_EXTENSION, defaultextension=SITUATION_EXTENSION,
@@ -452,7 +453,7 @@ class TrainerApp:
         opened = identity == self.selected.get("id")
         noun = {"version": "variation", "replay": "replay"}.get(kind, "situation")
         verb = "Remove" if kind == "replay" else "Delete"
-        prompt = f"{verb} “{item['title']}” from your library?"
+        prompt = f"{verb} “{situation_name(item)}” from your library?"
         if kind == "replay":
             prompt += " The replay file stays on your computer."
         children = sum(row.get("parent_id") == identity for row in self.items.values())
@@ -725,13 +726,13 @@ class TrainerApp:
         elif action == "export_situation":
             self.notify(f"Saved {Path(params['path']).name}")
         elif action == "mark_moment":
-            self.notify(f"Saved “{state['marked_moment']['title']}” to the library")
+            self.notify("Saved this moment to the library")
         elif action == "save_changes":
             self.player.forget_situation(params["id"])
             name = next((v["title"] for v in state.get("versions", ()) if v["id"] == params["id"]), "")
             self.notify(f"Saved changes to “{name}”" if name else "Changes saved")
         elif action == "save":
-            self.notify(f"Copied to “{params['title']}”")
+            self.notify(f"Copied to “{params['title']}”" if params["title"] else "Copied to a new situation")
         elif action == "create_folder" and state.get("created_folder_id"):
             self.library.folder_id = state["created_folder_id"]
         elif action == "move_situation":

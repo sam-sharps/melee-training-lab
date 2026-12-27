@@ -34,7 +34,8 @@ class OpenReplayTests(unittest.TestCase):
         original = self.file.read_bytes()
         state = self.lab.command("open_replay", path=self.file)
         row = self.lab.selection()
-        self.assertEqual((row["id"], "replay", "Local singles"), (state["selected_id"], row["kind"], row["title"]))
+        self.assertEqual((row["id"], "replay", "", "Local singles"),
+                         (state["selected_id"], row["kind"], row["title"], row["file_name"]))
         self.assertEqual((row["port"], row["opponent_port"]), (1, 2))
         self.assertEqual((-123, -123, 1100), self.lab.preview_range(row))
         self.assertEqual(self.lab.version_cue(row), 0)
@@ -55,14 +56,15 @@ class OpenReplayTests(unittest.TestCase):
         full = self.lab.selection()
         self.lab.set_clip_range(full, 0, 90)
         state = self.lab.command("mark_moment", id=full["id"], frame=750)
-        saved = state["marked_moment"]["id"]
+        saved = state["marked_moment"]
         self.assertEqual((state["selected_id"], state["marked_frames"]), (full["id"], [750]))
         row = self.lab.personal[saved]
         self.assertEqual((row["kind"], row["marker"], row["asset"]), ("custom", 750, full["asset"]))
         self.assertEqual((390, 930), self.lab.preview_range(row)[1:])
         self.lab.rename_situation(saved, "Missed landing")
         duplicate = self.lab.command("mark_moment", id=full["id"], frame=750)
-        self.assertEqual(duplicate["marked_moment"], {"id": saved, "title": "Missed landing"})
+        self.assertEqual(duplicate["marked_moment"], saved)
+        self.assertEqual(self.lab.personal[saved]["title"], "Missed landing")
         self.assertEqual(self.lab.mark_moment(full["id"], 1100)["marker"], 1100)
         self.assertEqual(self.lab.mark_moment(full["id"], -123)["marker"], -123)
         self.file.unlink()

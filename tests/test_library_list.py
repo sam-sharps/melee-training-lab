@@ -32,7 +32,8 @@ class LibraryListTests(unittest.TestCase):
         rows.pack(fill="both", expand=True)
         self.resize(320, 4)
         for i in range(250):
-            rows.insert("", "end", iid=f"row{i}", values=(f"Situation {i}\nPlayer A vs. B\nBattlefield",))
+            rows.insert("", "end", iid=f"row{i}", values=(f"Situation {i}\nPlayer A vs. B\nBattlefield",),
+                        tags=("titled",))
         self.picks = []
         rows.bind("<<TreeviewSelect>>", lambda _: self.picks.append(rows.selection()))
         window.deiconify()

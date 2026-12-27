@@ -63,9 +63,9 @@ class SessionCommands:
 
     def do_new(self, title, player, opponent, stage, notes=""):
         title = title.strip()
-        if (not title or stage not in slp.STAGES.values()
+        if (stage not in slp.STAGES.values()
                 or any(fighter not in slp.CHARACTERS for fighter in (player, opponent))):
-            raise ValueError("Choose a title, stage and two fighters.")
+            raise ValueError("Choose a stage and two fighters.")
         row = self.make_row(uuid.uuid4().hex, title, player, opponent, stage, notes)
         self.personal[row["id"]] = row
         self.store_rows()
@@ -73,7 +73,7 @@ class SessionCommands:
 
     def do_mark_moment(self, id, frame):
         mark = self.mark_moment(id, frame)
-        return dict(marked_moment={"id": mark["id"], "title": mark["title"]})
+        return dict(marked_moment=mark["id"])
 
     def do_notes(self, id, text):
         if id not in self.all_rows() or not isinstance(text, str):
@@ -111,10 +111,7 @@ class SessionCommands:
     # Variations
 
     def do_save(self, title, notes="", source=None):
-        title = title.strip()
-        if not title:
-            raise ValueError("Give this situation a name.")
-        self.keep(title, notes, source)
+        self.keep(title.strip(), notes, source)
 
     def do_save_version(self, title="", frame=None, source=None):
         self.save_version(source or self.selection(), str(title).strip(), frame)

@@ -16,6 +16,7 @@ from engine_session import write_json
 from fighter_recordings import MAX_FRAMES, RecordingTape
 from frame_inputs import PAD
 from game_states import TAPE_FILES
+from library_labels import automatic_title
 from preview_settings import clip_offsets
 from replay_sources import replay_names
 from replay_store import CHARACTERS, STAGES, REFERENCE_FIELDS
@@ -324,6 +325,8 @@ def _row(lab, entries, item, asset, setup, full):
                port=port, opponent_port=other, occupied_ports=list(players),
                player=players[port]["character"], opponent=players[other]["character"],
                stage=setup["stage"], stage_id=setup["stage_id"], **replay_names(setup["players"], port))
+    if "parent" not in item and automatic_title(row):
+        row["title"] = ""
     if "parent" in item:
         parent = entries[_integer(item["parent"], 0, len(entries) - 1)]
         row.update(kind="version", parent_id=parent["id"], root_id=parent.get("root_id", parent["id"]))

@@ -58,6 +58,38 @@ class LibraryFilterTests(DeskTestCase):
         self.library.kind_picker.event_generate("<<ComboboxSelected>>")
         self.pump()
 
+    def test_titled_situations_stand_out_and_can_be_filtered(self):
+        self.rows["fox"].update(title="", player="Fox", opponent="Marth")
+        self.rows["drill"] = dict(id="drill", kind="drill", title="Waveshine", folder_id=None)
+        self.show()
+        rows = self.library.rows
+        fonts = {rows.itemcget(item, "text"): rows.itemcget(item, "font") for item in rows.find_withtag("heading")}
+        self.assertEqual(fonts["Corner"], str(rows.heading_font))
+        self.assertEqual(fonts["Fox vs. Marth"], str(rows.font))
+        self.pick_type("Titled")
+        self.assertEqual(self.listed(), ("marth", "single"))
+        self.library.search.set("late")
+        self.assertEqual(self.listed(), ("marth",))
+        self.library.search.set("")
+        self.pick_type("Untitled")
+        self.assertEqual(self.listed(), ("fox",))
+        self.rows["fox"]["title"] = "At the ledge"
+        self.show()
+        self.assertEqual(self.library.empty_text.get(), "No untitled situations")
+
+    def test_an_untitled_situation_starts_empty_and_a_title_can_be_cleared(self):
+        details, title = self.app.details, self.app.details.title
+        fox = dict(self.rows["fox"], title="", player="Fox", opponent="Marth")
+        details.display(fox, "")
+        self.assertEqual((title.text(), str(title.widget["state"])), ("", "normal"))
+        self.library.rename(fox)
+        self.assertEqual(self.app.form.variables["name"].get(), "")
+        self.app.form.cancel()
+        details.display(self.rows["marth"], "")
+        title.value.set("")
+        title.save(leaving=True)
+        self.assertEqual(self.sent(), [("rename_situation", dict(id="marth", title="", inline=True))])
+
     def test_title_and_notes_follow_the_row_during_a_fast_switch(self):
         details = self.app.details
         title, notes = details.title, details.notes
@@ -77,9 +109,10 @@ class LibraryFilterTests(DeskTestCase):
         details.display(self.rows["fox"], "")
         self.assertEqual(title.text(), "Low recovery")
         self.assertEqual(notes.text(), "Time the reverse up B")
+        details.display(self.rows["late"], "Try again")
         title.value.set("  ")
         title.save(leaving=True)
-        self.assertEqual(title.text(), "Low recovery")
+        self.assertEqual(title.text(), "Cover high late")
         self.assertEqual(self.app.send.call_count, 2)
 
     def test_notes_survive_returning_before_the_saved_snapshot_arrives(self):
@@ -130,12 +163,12 @@ class LibraryFilterTests(DeskTestCase):
         self.assertEqual(self.library.kind.get(), "All situations")
         self.assertEqual(self.listed(), ("a", "b"))
 
-    def test_both_players_fit_the_bold_bookmark_heading(self):
+    def test_both_players_fit_an_untitled_heading(self):
         self.rows = {"match": dict(id="match", kind="bookmark", player="Marth", opponent="Fox",
                                    player_name="WWWWWWWWWWWWWWWWWWWW", opponent_name="MMMMMMMMMMMMMMMMMMM")}
         self.show()
         names = self.label("match").splitlines()[0]
-        self.assertLessEqual(self.library.heading_font.measure(names), self.library.name_width)
+        self.assertLessEqual(self.library.font.measure(names), self.library.name_width)
         self.assertIn("… vs. M", names)
 
     def test_wide_names_share_the_row_and_remain_searchable_in_full(self):
@@ -162,7 +195,7 @@ class LibraryFilterTests(DeskTestCase):
 
     def test_all_folders_shows_the_assignment_in_the_row_and_picker(self):
         library = self.library
-        self.rows["marth"].update(custom_title="Shield breaker at the ledge", player="Marth", opponent="Falco",
+        self.rows["marth"].update(title="Shield breaker at the ledge", player="Marth", opponent="Falco",
                                   player_name="A", opponent_name="B", stage="Battlefield")
         self.show()
         library.update_folder_picker()
@@ -434,7 +467,7 @@ class LibraryFilterTests(DeskTestCase):
         with patch("tkinter.Menu.tk_popup") as popup:
             rows.event_generate("<Button-3>", x=x + width // 2, y=y + height // 2)
             popup.assert_called_once()
-            library.context_menu.invoke("Rename situation…")
+            library.context_menu.invoke("Edit title…")
             rename("At the ledge")
             self.app.send.assert_called_once_with("rename_situation", id="fox", title="New name")
             self.assertEqual(rows.selection(), ("marth",))
@@ -449,7 +482,7 @@ class LibraryFilterTests(DeskTestCase):
             else:
                 rows.event_generate("<Shift-F10>")
             self.assertEqual(popup.call_count, 2)
-            library.context_menu.invoke("Rename situation…")
+            library.context_menu.invoke("Edit title…")
             rename("Corner")
             self.app.send.assert_called_with("rename_situation", id="marth", title="New name")
             self.pick_type("Saved variations")

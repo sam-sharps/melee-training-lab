@@ -88,6 +88,7 @@ class SavedField:
 class TitleField(SavedField):
     def __init__(self, parent, font, submit):
         super().__init__(parent, tk.StringVar(parent), delay=550, submit=submit)
+        self.required = False
         self.caption = tk.StringVar(parent, value="Situation title")
         self.value = tk.StringVar(parent)
         ttk.Label(parent, textvariable=self.caption, style="Card.TLabel").grid(row=0, column=0, sticky="w")
@@ -110,14 +111,15 @@ class TitleField(SavedField):
         self.widget.xview_moveto(0)
 
     def valid(self, value, leaving):
-        if not value and leaving:
+        missing = self.required and not value
+        if missing and leaving:
             self.revert()
-        elif not value:
+        elif missing:
             # Leave the field empty while the player is typing a replacement.
             self.status.set("Enter a title")
         elif leaving and self.value.get() != value:
             self.show(value)
-        return bool(value)
+        return not missing
 
     def revert(self, _event=None):
         self.cancel_timer()
@@ -177,8 +179,9 @@ class DetailsEditor(ttk.Frame):
 
     def display(self, row, notes):
         identity = row.get("id")
-        self.title.caption.set("Variation title" if row.get("kind") == "version" else "Situation title")
         self.title.display(identity, row.get("title", ""))
+        self.title.required = row.get("kind") == "version"
+        self.title.caption.set("Variation title" if self.title.required else "Situation title")
         self.notes.display(identity, notes)
 
     def save(self, _event=None):

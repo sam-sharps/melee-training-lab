@@ -2,6 +2,9 @@
 
 from collections import defaultdict
 from datetime import datetime
+import re
+
+from preview_settings import elapsed_time
 
 
 def replay_player_names(row):
@@ -40,48 +43,71 @@ def fit_row_pair(names, width, measure, separator):
     return join(shortened)
 
 
-def library_labels(rows, format_names=" vs. ".join, format_heading=None):
-    """Use explicit titles and match details, independent of the player's notes."""
-    labels, groups = {}, defaultdict(list)
-    short = {"Captain Falcon": "Falcon", "Mr. Game & Watch": "G&W", "Donkey Kong": "DK",
-             "Ice Climbers": "ICs", "Jigglypuff": "Puff", "Ganondorf": "Ganon"}
-    for row in rows:
-        fighters = tuple(f for f in (row.get("player"), row.get("opponent")) if f)
-        matchup = " vs. ".join(fighters)
-        compact = " vs. ".join(short.get(f, f) for f in fighters)
-        title, stage = row.get("title") or "Untitled", row.get("stage") or ""
-        names = replay_player_names(row)
-        if row.get("kind") != "bookmark":
-            detail = " · ".join(filter(None, (stage, (compact if names else matchup) if matchup != title else "")))
-            lines = [title, format_names(names), detail] if names else [title, detail]
-            labels[row["id"]] = "\n".join(lines)
-            continue
-        heading = row.get("custom_title") or matchup or title
-        try:
-            day = datetime.fromisoformat(row["date"].replace("Z", "+00:00")).astimezone().date()
-        except (KeyError, ValueError, TypeError, AttributeError):
-            day = None
-        groups[(heading, matchup, compact, stage, names)].append((row, day))
+SHORT_NAMES = {"Captain Falcon": "Falcon", "Mr. Game & Watch": "G&W", "Donkey Kong": "DK",
+               "Ice Climbers": "ICs", "Jigglypuff": "Puff", "Ganondorf": "Ganon"}
 
-    for (heading, matchup, compact, stage, names), marks in groups.items():
-        days = {day for _, day in marks if day}
+
+def matchup(row, names=None):
+    fighters = [f for f in (row.get("player"), row.get("opponent")) if f]
+    return " vs. ".join((names or {}).get(f, f) for f in fighters)
+
+
+def situation_name(row):
+    """What to call a situation in a sentence or heading: its title, or the fighters in it."""
+    return row.get("title") or matchup(row) or "Untitled situation"
+
+
+def automatic_title(row):
+    """Whether an older version made up this title from the fighters or Slippi's file name."""
+    title = row.get("title") or ""
+    return bool(title in ("", matchup(row)) or re.fullmatch(r"Game_\d{8}T\d{6}", title)
+                or re.fullmatch(re.escape(matchup(row)) + r" · \d+:\d\d\.\d\d", title))
+
+
+def local_day(row):
+    try:
+        return datetime.fromisoformat(row["date"].replace("Z", "+00:00")).astimezone().date()
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def library_labels(rows, format_names=" vs. ".join):
+    """Up to three lines per row. A title leads when there is one, otherwise the players do."""
+    labels, groups = {}, defaultdict(list)
+    for row in rows:
+        title, stage, names = row.get("title") or "", row.get("stage") or "", replay_player_names(row)
+        fighters = matchup(row, SHORT_NAMES if names else None)
+        if title:
+            detail = " · ".join(filter(None, (stage, fighters if fighters != title else "")))
+            lines = (title, format_names(names), detail) if names else (title, detail)
+        elif names:
+            lines = format_names(names), " · ".join(filter(None, (fighters, stage)))
+        else:
+            lines = situation_name(row), stage
+        groups[lines, bool(title or not names)].append((row, local_day(row)))
+
+    # Rows that would read the same also say which match and which moment.
+    for (lines, full), entries in groups.items():
+        days = {day for row, day in entries if day and row.get("kind") != "version"}
         date_format = "%b %d, %Y" if len({d.year for d in days}) > 1 else "%b %d"
         contexts = defaultdict(list)
-        for row, day in marks:
-            context = day.strftime(date_format) if day and len(days) > 1 else ""
-            contexts[context].append(row)
-        formatter = format_heading if heading == matchup and format_heading else format_names
-        people = formatter(names) if names else ""
-        for context, entries in contexts.items():
-            entries.sort(key=lambda r: (r.get("date") or "", r.get("path") or "", r.get("marker", 0), r["id"]))
-            for ordinal, row in enumerate(entries, 1):
-                mark = f"Mark {ordinal}" if len(entries) > 1 else ""
-                if people and heading == matchup:
-                    lines = [people, " · ".join(filter(None, (compact, stage)))]
-                    if mark or context:
-                        lines.append(" · ".join(filter(None, (context, mark))))
-                else:
-                    detail = " · ".join(filter(None, (stage, compact if heading != matchup else "", context, mark)))
-                    lines = [heading, people, detail] if people else [heading, detail]
-                labels[row["id"]] = "\n".join(lines)
+        for row, day in entries:
+            kind, parts = row.get("kind"), []
+            if day and len(days) > 1 and kind != "version":
+                parts.append(day.strftime(date_format))
+            if not row.get("title") and kind == "replay":
+                parts.append("Full match")
+            elif not row.get("title") and kind == "custom" and row.get("replay_id"):
+                parts.append(elapsed_time(row["marker"] - row["first_frame"], precise=True))
+            contexts[" · ".join(parts), kind == "bookmark"].append(row)
+        for (context, bookmarks), group in contexts.items():
+            group.sort(key=lambda r: (r.get("date") or "", r.get("path") or "", r.get("marker", 0), r["id"]))
+            for ordinal, row in enumerate(group, 1):
+                extra = " · ".join(filter(None, (context, f"Mark {ordinal}" if bookmarks and len(group) > 1 else "")))
+                shown = list(lines)
+                if extra and not full:
+                    shown.append(extra)
+                elif extra:
+                    shown[-1] = " · ".join(filter(None, (shown[-1], extra)))
+                labels[row["id"]] = "\n".join(shown)
     return labels

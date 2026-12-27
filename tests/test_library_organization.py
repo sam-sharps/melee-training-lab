@@ -56,12 +56,17 @@ class LibraryOrganizationTests(unittest.TestCase):
             rows = reopened.all_rows()
             self.assertEqual(reopened.selected_id, second)
             self.assertEqual(reopened.snapshot()["library_folders"], [{"id": folder, "name": "Punishes"}])
-            self.assertEqual((rows[first]["title"], rows[first]["custom_title"], rows[first]["folder_id"]),
-                             ("Corner escape", "Corner escape", folder))
+            self.assertEqual((rows[first]["title"], rows[first]["folder_id"]),
+                             ("Corner escape", folder))
             self.assertEqual(rows[first]["notes"], "Earlier up tilt")
             self.assertIsNone(rows[second]["folder_id"])
-            self.assertIsNone(rows[second]["custom_title"])
+            self.assertEqual(rows[second]["title"], "")
             self.assertEqual(rows[drill]["title"], "Warm-up")
+            for identity in (first, drill):
+                reopened.command("rename_situation", id=identity, title=" ")
+            rows = reopened.all_rows()
+            self.assertEqual((rows[first]["title"], rows[drill]["title"]), ("", reopened.builtins[drill]["title"]))
+            self.assertEqual(reopened.library_layout["titles"], {})
             self.assertEqual(replay.read_bytes(), original)
 
     def test_moving_or_removing_a_folder_keeps_the_entire_recording_family(self):
@@ -143,7 +148,7 @@ class LibraryOrganizationTests(unittest.TestCase):
             ("create_folder", {"name": "unused", "situation_id": "missing"}),
             ("rename_folder", {"id": folder, "name": " "}),
             ("move_situation", {"id": child["id"], "folder_id": "missing"}),
-            ("rename_situation", {"id": drill, "title": ""}),
+            ("rename_situation", {"id": child["id"], "title": ""}),
             ("set_bookmark_hidden", {"id": drill, "hidden": True}),
         ):
             with self.subTest(action=action), self.assertRaises(ValueError):
@@ -160,7 +165,7 @@ class LibraryOrganizationTests(unittest.TestCase):
                     lab.command(action, **args)
         self.assertEqual(lab.snapshot()["library_folders"], [{"id": folder, "name": "Takes"}])
         self.assertIsNone(lab.all_rows()[root["id"]]["folder_id"])
-        self.assertIsNone(lab.all_rows()[drill]["custom_title"])
+        self.assertEqual(lab.all_rows()[drill]["title"], lab.builtins[drill]["title"])
         self.assertEqual(lab.all_rows()[child["id"]]["title"], "Fast fall")
 
     def test_deleting_members_keeps_the_folder_and_surviving_descendants(self):

@@ -37,7 +37,7 @@ class Dialog(ttk.Frame):
             row=2, column=0, sticky="w", pady=(8, 0))
         self.buttons = ttk.Frame(self.card, style="Card.TFrame")
         self.buttons.grid(row=3, column=0, sticky="e", pady=(8, 0))
-        self.variables = {}
+        self.variables, self.optional = {}, set()
         self.first = self.note_widget = None
 
     def fit_card(self, event):
@@ -59,11 +59,13 @@ class Dialog(ttk.Frame):
         self.body.bind("<Configure>", lambda e: label.configure(wraplength=max(1, e.width - 4)), add="+")
         return label
 
-    def field(self, key, label, value, choices=None):
+    def field(self, key, label, value, choices=None, *, optional=False):
         row = self.body.grid_size()[1]
         ttk.Label(self.body, text=label, style="Card.TLabel").grid(
             row=row, column=0, sticky="w", pady=5, padx=(0, 12))
         var = self.variables[key] = tk.StringVar(self, value=value)
+        if optional:
+            self.optional.add(key)
         if choices:
             field = ttk.Combobox(self.body, textvariable=var, values=choices, state="readonly", width=31)
         else:
@@ -92,7 +94,7 @@ class Dialog(ttk.Frame):
 
     def submit(self):
         values = {key: var.get().strip() for key, var in self.variables.items()}
-        if not all(values.values()):
+        if not all(value or key in self.optional for key, value in values.items()):
             self.error.set("Fill in every field." if len(values) > 1 else "Enter a name.")
             return
         if self.note_widget is not None:
@@ -227,11 +229,12 @@ class ReplayFoldersDialog(Dialog):
 class NameDialog(Dialog):
     """Name a folder or a library row. New folders can also take the selected situation."""
 
-    def __init__(self, desk, title, button, callback, *, initial="", other_names=(), move_title=None):
+    def __init__(self, desk, title, button, callback, *, label="Name", initial="", optional=False,
+                 other_names=(), move_title=None):
         super().__init__(desk, title)
         self.other_names = {name.casefold() for name in other_names}
         self.move = tk.BooleanVar(self, value=move_title is not None)
-        entry = self.field("name", "Name", initial)
+        entry = self.field("name", label, initial, optional=optional)
         entry.selection_range(0, "end")
         if move_title is not None:
             short = move_title if len(move_title) <= 32 else move_title[:31] + "…"

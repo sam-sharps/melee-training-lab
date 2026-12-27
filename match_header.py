@@ -3,7 +3,7 @@
 import tkinter as tk
 from tkinter import ttk
 
-from library_labels import replay_player_names
+from library_labels import matchup, replay_player_names, situation_name
 from ui_theme import enable
 
 
@@ -70,14 +70,14 @@ class MatchHeader(ttk.Frame):
         def add(label, command, enabled=True):
             menu.add_command(label=label, command=command, state="normal" if enabled and not busy else "disabled")
 
-        add("Rename variation…" if kind == "version" else "Rename situation…", app.rename_open_situation)
+        add(rename_label(item), app.rename_open_situation)
         add("Copy to a new situation…", app.practice.copy_situation, app.practice.ready)
         if kind in DELETE_LABELS:
             menu.add_separator()
             add(DELETE_LABELS[kind], app.delete)
 
     def display(self, row, root, family):
-        self.title.set(root.get("title") or row.get("title") or "Melee Training Lab")
+        self.title.set(situation_name(root) if root else "Melee Training Lab")
         self.subtitle.set(describe_match(root) or "Select a situation from the library.")
         self.display_versions(row, family)
 
@@ -111,6 +111,12 @@ class MatchHeader(ttk.Frame):
 DELETE_LABELS = {"version": "Delete variation…", "custom": "Delete situation…", "replay": "Remove replay…"}
 
 
+def rename_label(row):
+    if row.get("kind") == "version":
+        return "Rename variation…"
+    return "Edit title…" if row.get("title") else "Add title…"
+
+
 def version_names(family):
     """Indent responses below the recording they came from and number repeated names."""
     names = []
@@ -128,10 +134,9 @@ def version_names(family):
 
 def describe_match(row):
     """Matchup, stage and players, leaving out whatever the title already says."""
-    matchup = " vs. ".join(str(row[k]) for k in ("player", "opponent") if row.get(k))
     players = " vs. ".join(replay_player_names(row))
-    if row.get("kind") == "bookmark" and not row.get("custom_title"):
-        parts = (row.get("stage"), players, (row.get("date") or "")[:10])
-    else:
-        parts = (matchup if matchup != row.get("title") else "", row.get("stage"), players)
+    fighters = matchup(row)
+    parts = (fighters if fighters != situation_name(row) else "", row.get("stage"), players)
+    if not row.get("title"):
+        parts += (row.get("file_name"), (row.get("date") or "")[:10] if row.get("kind") == "bookmark" else "")
     return "  ·  ".join(part for part in parts if part)
