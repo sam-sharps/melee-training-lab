@@ -108,6 +108,22 @@ class LibraryList(tk.Canvas):
             return ()
         return 0, y, self.winfo_width(), self.row_height
 
+    def view_anchor(self):
+        """The row to hold still while others are added or removed: the selection if it's on screen, or the top row."""
+        top, height = int(self.canvasy(0)), self.winfo_height()
+        index = self._rows.index(self._selected) if self._selected in self._labels else -1
+        y = index * self.row_height - top
+        if index < 0 or y <= -self.row_height or y >= height:
+            index = min(top // self.row_height, len(self._rows) - 1)
+            y = index * self.row_height - top
+        return (self._rows[index], y) if index >= 0 else None
+
+    def restore_view(self, anchor):
+        self._sync_region()
+        if anchor and anchor[0] in self._labels:
+            y = self._rows.index(anchor[0]) * self.row_height - int(self.canvasy(0))
+            self._scroll_pixels(y - anchor[1])
+
     def _sync_region(self):
         if self._count != len(self._rows):
             self._count = len(self._rows)

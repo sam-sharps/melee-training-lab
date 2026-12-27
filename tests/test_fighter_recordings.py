@@ -194,33 +194,23 @@ class PairSessionTests(unittest.TestCase):
         self.assertEqual(set(self.lab.personal) - before, {identity})
 
     def test_picker_retries_offline_selected_pair_and_successful_save_is_final(self):
-        import queue
         try:
             from recording_picker import RecordingPicker
             from trainer_ui import TrainerApp
         except ImportError as exc:
             self.skipTest(str(exc))
-        desk = Mock()
-        desk.worker.results = queue.Queue()
-        desk.form = Mock(spec=RecordingPicker)
-        desk.worker.poll_queued = True
-        desk.mask_action.return_value = False
-        desk.pending = 1
-        desk.pending_selection = None
-        desk.transition = ("pair_recordings", "parent")
-        desk.state = {"engine": {"running": False}}
+        desk = Mock(form=Mock(spec=RecordingPicker), pending_selection=None,
+                    transition=("pair_recordings", "parent"), state={"engine": {"running": False}})
         state = dict(desk.state, selected_id="child",
                      saved_pair={"id": "child", "title": "My response", "open_error": "Game is unavailable."})
-        desk.worker.results.put(("pair_recordings", {"id": "parent"}, state, None))
-        TrainerApp.service_events(desk)
+        self.assertFalse(TrainerApp.report_pair(desk, state))
         desk.form.destroy.assert_called_once()
         desk.form.failed.assert_not_called()
         self.assertEqual(desk.opened_id, "child")
         self.assertIn("My response", desk.notify.call_args.args[0])
         self.assertIn("Game is unavailable", desk.notify.call_args.args[0])
         desk.display.assert_called_once_with(state)
-        desk.practice.screen.hide_game.assert_called_once_with("Game is unavailable.")
-        desk.practice.pause_button.configure.assert_called_once_with(text="Retry")
+        desk.offer_reopen.assert_called_once_with("Game is unavailable.")
         picker = Mock(desk=desk, identity="child", saving=False, versions={"child": {"recordings": {"0": "abc"}}})
         RecordingPicker.open_version(picker, "child")
         desk.choose_situation.assert_called_once_with("child", version=True)

@@ -11,7 +11,7 @@ try:
     import tkinter as tk
     from tkinter import ttk
     from recording_picker import RecordingPicker, track_numbers
-    from trainer_ui import TrainerApp, bind_panel_scrolling
+    from ui_theme import apply_theme
 except ModuleNotFoundError as exc:
     if exc.name not in ("tkinter", "_tkinter"):
         raise
@@ -43,14 +43,15 @@ class RecordingPickerTests(unittest.TestCase):
         self.window.rowconfigure(0, weight=1)
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.ui = SimpleNamespace(root=self.window, workspace=self.window, state={}, font=("Segoe UI", 10), selected={"id": "actual"},
+        self.ui = SimpleNamespace(root=self.window, workspace=self.window, state={}, selected={"id": "actual"},
                                   session=SimpleNamespace(data=Path(self.temp.name)), form=None, practice=Mock(),
                                   choose_situation=Mock(), send=Mock(), transition=None, pending_selection=None,
-                                  input_overlay=Mock(), recordings_button=ttk.Button(self.window), library=Mock(),
+                                  input_overlay=Mock(), hold_playback=Mock(return_value=None), release_playback=Mock(),
+                                  header=SimpleNamespace(pair_button=ttk.Button(self.window)), library=Mock(),
                                   notify=Mock())
         self.window.deiconify()
-        TrainerApp.style(self.ui)
-        self.sheet = RecordingPicker(self.ui, bind_panel_scrolling)
+        apply_theme(self.window)
+        self.sheet = RecordingPicker(self.ui)
 
     def wait_for_layout(self, ready):
         deadline = monotonic() + 10
@@ -78,14 +79,14 @@ class RecordingPickerTests(unittest.TestCase):
         self.assertEqual(p.buttons["actual"][1].cget("text"), "Original")
         self.assertEqual(p.buttons["later"][3].cget("text"), "=  Take 1")
         self.assertNotEqual(p.buttons["expected"][1].cget("background"), p.buttons["expected"][3].cget("background"))
-        self.assertIn("Marth from Solution", p.summary.get())
-        self.assertIn("Falco from What I covered", p.summary.get())
+        self.assertIn("Marth · P2 from Solution", p.summary.get())
+        self.assertIn("Falco · P4 from What I covered", p.summary.get())
         self.assertIn("Current", p.open_buttons["actual"].cget("text"))
         for port, source in ((1, "solution"), (3, "expected")):
             checked = [key for key, cells in p.buttons.items() if cells[port].cget("text").startswith("✓")]
             self.assertEqual(checked, [source])
         p.buttons["expected"][1].invoke()
-        self.assertIn("Marth from What I covered", p.summary.get())
+        self.assertIn("Marth · P2 from What I covered", p.summary.get())
         self.assertEqual(p.buttons["solution"][1].cget("text"), "=  Take 1")
         p.buttons["solution"][1].invoke()
         p.name.insert(0, "Cover both")
@@ -130,7 +131,7 @@ class RecordingPickerTests(unittest.TestCase):
         self.assertFalse(self.sheet.footer.winfo_manager())
         self.sheet.open_buttons["actual"].invoke()
         self.assertIsNone(self.ui.form)
-        self.ui.library.focus_set.assert_called_once()
+        self.ui.library.rows.focus_set.assert_called_once()
         self.ui.send.assert_not_called()
 
     def test_open_row_navigates_and_blank_name_keeps_selections(self):

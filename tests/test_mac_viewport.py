@@ -40,16 +40,16 @@ class MacSurfaceTests(unittest.TestCase):
             process = Mock(pid=4242)
             process.poll.return_value = 0
             engine = Engine(root)
-            for poster_job, promotable, shared in [(False, False, True), (True, True, True), (True, False, False)]:
-                with self.subTest(poster_job=poster_job, promotable=promotable), patch.object(
+            for poster_job in (False, True):
+                with self.subTest(poster_job=poster_job), patch.object(
                         engine, "runtime", return_value=(exe,disc)), patch(
                         "engine_session.subprocess.Popen", return_value=process) as launch:
-                    engine.launch("source", root, root, dict(setup, poster_job=poster_job, promotable=promotable),
+                    engine.launch("source", root, root, dict(setup, poster_job=poster_job),
                                   0, 0, 100)
                     env = launch.call_args.kwargs["env"]
                     self.assertEqual(env["SDL_MAC_BACKGROUND_APP"], "1")
                     self.assertEqual(env["MELEE_LAB_EMBEDDED"], "1")
-                    if shared:
+                    if not poster_job:
                         self.assertEqual(Path(env["MELEE_LAB_SURFACE"]), engine.surface_files[process.pid])
                     else:
                         self.assertNotIn("MELEE_LAB_SURFACE", env)

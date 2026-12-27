@@ -70,7 +70,7 @@ class HostedRestore(unittest.TestCase):
         self.lab.lock = threading.RLock()
         self.lab.snapshot = Mock()
         self.lab.arrival = {"frame": 5311, "paused": True}
-        for action in ("retry", "seek", "step", "backstep", "framemode", "pause", "resume"):
+        for action in ("retry", "seek", "step", "backstep", "pause", "resume"):
             self.lab.command(action, frame=4954)
         self.lab.engine.command.assert_not_called()
         self.assertEqual(self.lab.arrival["frame"], 5311)

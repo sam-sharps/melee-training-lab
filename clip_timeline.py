@@ -3,29 +3,19 @@
 from dataclasses import dataclass
 import tkinter as tk
 from tkinter import font, ttk
-from preview_settings import elapsed_time
+
+from preview_settings import FPS, elapsed_time, offset_time
+from ui_theme import INK, MUTED, PAPER, TEAL
 
 
-PAPER = "#f4f6f6"
-INK = "#16283b"
-TEAL = "#006f69"
-MUTED = "#495e6e"
 MARK = "#875516"
 TRACK = "#b7c8cc"
 UNLOCK = "#2062aa"
 FORCE = "#7442a4"
-FPS = 60
 
 
 def _clamp(frame, first, last):
     return max(first, min(last, frame))
-
-
-def _offset(frames):
-    if not frames:
-        return "0 s"
-    seconds = f"{abs(frames) / FPS:.2f}".rstrip("0").rstrip(".")
-    return f"{'−' if frames < 0 else '+'}{seconds} s"
 
 
 @dataclass
@@ -470,7 +460,7 @@ class ClipTimeline(tk.Canvas):
             self.create_line(outer - side * self.grip / 2, top + 4,
                              outer - side * self.grip / 2, bottom - 4,
                              fill="white", tags=edge + "_handle")
-        timing = elapsed_time if self.review else _offset
+        timing = elapsed_time if self.review else offset_time
         start_label = f"Start {timing(start - self.marker)}"
         end_label = f"End {timing(end - self.marker)}"
         start_w, end_w = (self.label_font.measure(t) for t in (start_label, end_label))

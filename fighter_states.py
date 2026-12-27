@@ -275,6 +275,11 @@ TECH_NAMES = {
 }
 
 
+def fighter_label(port, name):
+    """How the whole app names a player's fighter."""
+    return f"{name} · P{port + 1}"
+
+
 def fighter_name(kind, fallback=None):
     try:
         index = int(kind)

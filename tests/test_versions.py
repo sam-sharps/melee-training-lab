@@ -66,15 +66,13 @@ class ForkTests(unittest.TestCase):
             lab.selected_id = "child"
             lab.active = (dict(child, notes="visible notes"), None, None, 3, {})
             with self.assertRaises(ValueError):
-                lab.command("rename_version", id="original", title="Accident")
+                lab.command("rename_situation", id="deleted", title="Stale")
             with self.assertRaises(ValueError):
-                lab.command("rename_version", id="response", title="Stale")
-            with self.assertRaises(ValueError):
-                lab.command("rename_version", id="child", title="  ")
+                lab.command("rename_situation", id="child", title="  ")
             with patch("session.write_json", side_effect=OSError("disk error")), self.assertRaises(OSError):
-                lab.command("rename_version", id="child", title="Not saved")
+                lab.command("rename_situation", id="child", title="Not saved")
             self.assertEqual(lab.personal["child"]["title"], "Jump")
-            updated = lab.command("rename_version", id="child", title="  Short hop → bair  ")
+            updated = lab.command("rename_situation", id="child", title="  Short hop → bair  ")
             self.assertEqual(updated["selected_id"], "child")
             self.assertEqual(lab.active[0], dict(child, title="Short hop → bair", notes="visible notes"))
             reopened = LabSession(Path(tmp), scan=False)
@@ -340,156 +338,3 @@ class ForkTests(unittest.TestCase):
             ],
             [("a", 0), ("b", 1)],
         )
-
-
-class VariationPickerTests(unittest.TestCase):
-    def test_editing_and_discarding_preserve_header_and_viewport_bounds(self):
-        try:
-            import tkinter as tk
-            from trainer_ui import TrainerApp
-            window = tk.Tk()
-        except (ImportError, RuntimeError) as exc:
-            self.skipTest(str(exc))
-        except tk.TclError as exc:
-            self.skipTest(str(exc))
-        self.addCleanup(window.destroy)
-        window.attributes("-alpha", 0)
-        with TemporaryDirectory() as tmp:
-            lab = LabSession(Path(tmp), scan=False)
-            self.addCleanup(lab.close)
-            with patch("trainer_ui.SessionWorker.start"):
-                ui = TrainerApp(window, lab)
-            window.after_cancel(ui.tick_job)
-            original = dict(lab.make_row("original", "Marth vs. Falco", "Marth", "Falco", "Battlefield", ""),
-                            kind="bookmark", path=str(Path(tmp) / "original.slp"))
-            saved = dict(original, id="child", kind="version", parent_id="original", root_id="original", title="Jump")
-            for row in (original, saved):
-                lab.personal[row["id"]] = row
-                lab.selected_id = row["id"]
-                state = lab.snapshot()
-                engine = dict(situation_id=row["id"], situation=row, running=True, paused=True, frame=0)
-                for width in (900, 1120, 1520):
-                    with self.subTest(row=row["id"], width=width):
-                        window.geometry(f"{width}x740+15000+15000")
-                        baseline = None
-                        for dirty in (False, True, False):
-                            ui.display(dict(state, engine=dict(engine, modified_attempt=dirty)))
-                            # On Windows the native map/resize notifications
-                            # arrive on the event queue after idle layout.
-                            if window.tk.call("tk", "windowingsystem") == "win32":
-                                window.update()
-                            else:
-                                window.update_idletasks()
-                            self.assertTrue(ui.practice.winfo_ismapped())
-                            self.assertEqual(bool(ui.version_box.winfo_ismapped()), dirty or row is saved)
-                            bounds = [(w.winfo_rootx(), w.winfo_rooty(), w.winfo_width(), w.winfo_height())
-                                      for w in (ui.match_heading, ui.version_bar, ui.recordings_button, ui.player.canvas)]
-                            if baseline is None:
-                                baseline = bounds
-                            else:
-                                self.assertEqual(bounds, baseline)
-
-    def test_stale_deletion_result_preserves_the_newer_practice_switch(self):
-        import queue
-        try:
-            from trainer_ui import TrainerApp
-        except ImportError as exc:
-            self.skipTest(str(exc))
-        desk = Mock()
-        desk.closing = False
-        desk.mode, desk.pending, desk.pending_selection = "practice", 1, "next"
-        desk.transition = ("switch", "next")
-        desk.waiting_for_preview = desk.form = None
-        desk.state = {"engine": {"ready": True}}
-        desk.next_full_poll = 0
-        desk.mask_action.return_value = False
-        desk.worker.results = queue.Queue()
-        desk.worker.results.put(("delete", {"id": "removed", "expected_kind": "version"},
-                                 {"selected_id": "parent", "engine": {"running": False}}, None))
-        TrainerApp.service_events(desk)
-        desk.show_preview.assert_not_called()
-        desk.display.assert_not_called()
-        self.assertEqual(desk.transition, ("switch", "next"))
-
-    def test_delete_is_contextual_and_cancel_does_not_submit(self):
-        from types import MethodType, SimpleNamespace
-
-        try:
-            import tkinter as tk
-            from tkinter import ttk
-            from trainer_ui import TrainerApp
-            window = tk.Tk()
-        except (ImportError, RuntimeError) as exc:
-            self.skipTest(str(exc))
-        except tk.TclError as exc:
-            self.skipTest(str(exc))
-        self.addCleanup(window.destroy)
-        window.withdraw()
-        root = dict(id="original", kind="bookmark", title="Marth vs. Fox", root_id="original", depth=0)
-        branch = dict(id="child", kind="version", title="Jump", root_id="original", depth=1)
-        ui = SimpleNamespace(
-            workspace=ttk.Frame(window), form=None, closing=False, selected=root, practice=Mock(),
-            transition=None, pending_selection=None, items={r["id"]: r for r in (root, branch)}, state={},
-            player=Mock(), input_overlay=Mock(port=None), send=Mock(), flush_notes=Mock(),
-            version_bar=ttk.Frame(window), rename_id=None, rename_editor=None,
-        )
-        ui.version_label = ttk.Label(ui.version_bar, text="Variation")
-        ui.version_box = ttk.Combobox(ui.version_bar)
-        ui.recordings_button = ttk.Button(ui.version_bar)
-        ui.recordings_button.grid(row=0, column=2)
-        ui.match_heading = window
-        ui.header = ttk.Frame(window)
-        ui.fit_version_bar = MethodType(TrainerApp.fit_version_bar, ui)
-        ui.close_rename = MethodType(TrainerApp.close_rename, ui)
-        ui.rename_variation_btn = ttk.Button(ui.version_bar, command=lambda: TrainerApp.rename_variation(ui))
-        ui.delete_variation_btn = ttk.Button(ui.version_bar, command=lambda: TrainerApp.delete(ui))
-        ui.confirm = MethodType(TrainerApp.confirm, ui)
-
-        def choose(row):
-            ui.selected = row
-            TrainerApp.display_versions(ui, [root, branch], row["id"])
-
-        TrainerApp.display_versions(ui, [root], root["id"])
-        self.assertEqual(ui.version_bar.winfo_manager(), "grid")
-        self.assertEqual(ui.recordings_button.winfo_manager(), "grid")
-        self.assertFalse(ui.version_box.winfo_manager())
-        ui.state = dict(engine=dict(situation_id="original", modified_attempt=True))
-        TrainerApp.display_versions(ui, [root], root["id"])
-        self.assertEqual(ui.version_label.cget("text"), "Unsaved variation · From")
-        self.assertEqual(ui.version_box.get(), "Original")
-        self.assertEqual(ui.version_box.winfo_manager(), "grid")
-        ui.state = dict(engine=dict(situation_id="child", modified_attempt=True))
-        choose(branch)
-        self.assertEqual(ui.version_label.cget("text"), "Unsaved changes · In")
-        self.assertEqual(ui.version_box.get(), "Jump")
-        ui.state = {}
-        choose(root)
-        self.assertEqual(ui.version_label.cget("text"), "Variation")
-        self.assertEqual(ui.version_box.winfo_manager(), "grid")
-        self.assertEqual(tuple(ui.version_box["values"]), ("Original", "Jump"))
-        self.assertFalse(ui.delete_variation_btn.winfo_manager())
-        self.assertFalse(ui.rename_variation_btn.winfo_manager())
-        choose(branch)
-        self.assertEqual(ui.delete_variation_btn.winfo_manager(), "grid")
-        ui.rename_variation_btn.invoke()
-        edit, save, cancel = ui.rename_editor.winfo_children()[1:]
-        self.assertEqual(edit.get(), "Jump")
-        cancel.invoke()
-        ui.send.assert_not_called()
-        ui.rename_variation_btn.invoke()
-        edit, save, cancel = ui.rename_editor.winfo_children()[1:]
-        edit.delete(0, "end")
-        edit.insert(0, "New name")
-        save.invoke()
-        ui.send.assert_called_once_with("rename_version", id="child", title="New name")
-        ui.send.reset_mock()
-        ui.delete_variation_btn.invoke()
-        ui.form.cancel()
-        ui.send.assert_not_called()
-        self.assertIsNone(ui.form)
-
-        ui.delete_variation_btn.invoke()
-        buttons = [w for parent in ui.form.body.winfo_children() for w in parent.winfo_children()]
-        next(b for b in buttons if b.cget("text") == "Delete variation").invoke()
-        ui.send.assert_called_once_with("delete", id="child", expected_kind="version")
-        self.assertIsNone(ui.form)

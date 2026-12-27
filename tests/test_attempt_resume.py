@@ -8,6 +8,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from frame_inputs import PAD_BUTTONS
 from session import LabSession
 
 
@@ -47,9 +48,9 @@ class AttemptResume(unittest.TestCase):
             send("input_window", point="input_unlock", delta=-1, **target)
         send("input_window", point="force_at", delta=1, **target)
         self.assertEqual(self.wait(5271)["armed_from"], 5274)
-        send("switch", id=self.sibling, paused=True)
+        send("enter", id=self.sibling, paused=True)
         self.assertEqual(self.wait()["force_at"], 2147483647)
-        send("switch", id=self.original, paused=True)
+        send("enter", id=self.original, paused=True)
         state = self.wait(5271)
         self.assertEqual((state["armed_from"], state["force_at"]), (5274, 5278))
         send("seek", frame=5277)
@@ -91,7 +92,7 @@ class AttemptResume(unittest.TestCase):
             self.assertFalse(state["play_on_show"])
 
         pad = [0x100, 0, 0, 0, 0, 0, 0]
-        send("edit_inputs", owner=original, pid=state["pid"], port=0, frame=5308, pad=pad)
+        send("patch_inputs", buttons=PAD_BUTTONS, axes=63, owner=original, pid=state["pid"], port=0, frame=5308, pad=pad)
         self.wait(5308)
         send("seek", frame=5250)
         send("save_version", target="game", title="Rewound take")
@@ -130,7 +131,7 @@ class AttemptResume(unittest.TestCase):
         # A retained edit must win even over the correctly selected loop.
         send("seek", frame=5281)
         state = self.wait(5281)
-        send("edit_inputs", owner=self.original, pid=state["pid"], port=1, frame=5281,
+        send("patch_inputs", buttons=PAD_BUTTONS, axes=63, owner=self.original, pid=state["pid"], port=1, frame=5281,
              pad=[0, 17, 0, 0, 0, 0, 0])
         self.assertEqual(self.wait(5281)["pads"][1][1], 17)
         # Make a reroll deterministic. Park while inspecting *before* the

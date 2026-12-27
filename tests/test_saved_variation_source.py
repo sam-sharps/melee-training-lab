@@ -186,7 +186,7 @@ class SavedVariationSourceTests(unittest.TestCase):
         self.assertNotEqual(source, self.tape())
         self.assertEqual((lab.active[1] / "timeline.bin").read_bytes(), source)
         lab.finish_arrival()
-        lab.command("practice", target="game")
+        lab.finish_recorded_retry(dict(retry_event=1, retry_from_draft=True, retry_resume=True, armed_port=2))
         self.assertEqual(self.tape(), source)
         self.assertEqual(lab.arrival["armed_port"], 2)
         self.assertFalse(lab.from_branch)
@@ -259,7 +259,8 @@ class SavedVariationSourceTests(unittest.TestCase):
         lab.store_settings(row, dict(port=1, opponent_tracks=pool))
         lab.engine.last_status.update(replay_muted=2)
         with patch("session.secrets.choice", side_effect=lambda options: options[-1]) as draw:
-            lab.restart_practice({})
+            lab.finish_recorded_retry(dict(lab.engine.poll(), retry_event=1, retry_from_draft=True,
+                                           retry_resume=False, armed_port=1))
             self.assertEqual(len(draw.call_args.args[0]), 2)
         self.assertEqual(lab.arrival["_replay_muted"], 2)
         self.assertEqual(lab.opponent_track_title, "Jump")
@@ -269,7 +270,7 @@ class SavedVariationSourceTests(unittest.TestCase):
         draft = lab.workspace.branch(lab.workspace.get(row, "practice"))
         self.assertTrue(draft.exists())
         with patch("session.secrets.choice", side_effect=lambda options: options[0]):
-            lab.finish_recorded_retry(dict(lab.engine.poll(), retry_event=1, retry_from_draft=True,
+            lab.finish_recorded_retry(dict(lab.engine.poll(), retry_event=2, retry_from_draft=True,
                                            retry_resume=False, armed_port=1))
         self.assertFalse(draft.exists())
         self.assertEqual(lab.opponent_track_title, "Original")

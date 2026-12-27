@@ -113,7 +113,6 @@ class ScrubFrameTests(unittest.TestCase):
             engine.launch.assert_called_once()
             engine.stop.assert_called_once()
             self.assertTrue(engine.launch.call_args.args[3]["poster_job"])
-            self.assertFalse(engine.launch.call_args.args[3].get("promotable"))
             self.assertTrue(self.source.nearest(850, 0)[1].is_file())
             # A fresh process can use the completed on-disk cache immediately.
             self.cache = PosterCache(self.session)

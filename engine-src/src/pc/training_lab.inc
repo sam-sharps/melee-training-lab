@@ -11,6 +11,9 @@
 #include <dolphin/os.h>
 #include <math.h>
 #include <errno.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 typedef struct {
     uint16_t buttons;
@@ -1136,13 +1139,18 @@ static void lab_command(const char* cmd,int a,int b)
         lab.parked=park;
         return;
     }
-    if(!strcmp(cmd,"framemode")){lab_set_frame_mode(!review.mode);return;}
     if(!strcmp(cmd,"backstep")){lab_queue_step(-1);return;}
     if(!strcmp(cmd,"step")){lab_queue_step(1);return;}
     if(!strcmp(cmd,"boxes")){lab_inspect_boxes(a);return;}
     // Transport intent applies at the seek destination. Parking suspends the
     // simulation itself, including any seek that happened to be in progress.
-    if(!strcmp(cmd,"pause")){review.held_direction=0;review.read=review.write;lab.paused=lab.parked || !lab.seeking;lab.should_resume=false;lab.stepping=false;return;}
+    if(!strcmp(cmd,"pause")){
+        review.held_direction=0;review.read=review.write;
+        /* The same frozen state as Start, so a retry stays on the first frame. */
+        if(!lab.parked)review.mode=true;
+        lab.paused=lab.parked || !lab.seeking;lab.should_resume=lab.stepping=false;
+        return;
+    }
     if(!strcmp(cmd,"play")){
         if(!lab.parked){
             frozen_pad.literal=frozen_pad.down_pending=false;
@@ -1303,6 +1311,13 @@ static void lab_poll(void)
     uint64_t now=SDL_GetTicks();
     if(now-lab.poll_time<(review.interactive && lab.paused && !lab.parked ? 5u : 10u))return;
     lab.poll_time=now;
+#ifndef _WIN32
+    /* An embedded game has no window of its own to close. Leave with the
+     * desktop app that owns it, even if that process was killed. */
+    static pid_t owner;
+    if(!owner)owner=getppid();
+    else if(getppid()!=owner)_exit(0);
+#endif
     FILE* f=lab_file("commands.txt","rb");
     if(!f)return;
     if(fseek(f,lab.command_offset,SEEK_SET)!=0){fclose(f);return;}

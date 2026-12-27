@@ -102,14 +102,13 @@ class Engine:
                     shutil.copyfile(src, folder / name)
         for src in slots.glob("slot*.pad"):
             shutil.copyfile(src, folder / src.name)
-        training_controls = setup.get("embedded") and (not setup.get("audit") or setup.get("promotable"))
+        training_controls = setup.get("embedded") and not setup.get("audit")
         lines = [
             f"stage={setup['stage_id']}",
             f"seed={setup.get('seed', 0)}",
             f"human={human}",
             f"online={int(setup.get('slippi_online', False))}",
             f"adapter={int(setup.get('adapter', False))}",
-            f"promotable={int(setup.get('promotable', False))}",
             f"training_controls={int(bool(training_controls))}",
             f"hold_arrival={int(bool(setup.get('hold_arrival')))}",
             "live_port=0",
@@ -188,7 +187,7 @@ class Engine:
         folder = self.stage_tape(prepared, slots, setup, human, anchor, end, assist)
         self.state_world = setup["state_files"][0] if setup.get("state_files") else None
         self.directory, self.key, self.slot_dir = folder, key, slots
-        self._read_only_slots = bool(setup.get("preview") or setup.get("poster_job"))
+        self._read_only_slots = bool(setup.get("poster_job"))
         profile = self.data / "game-profile"
         profile.mkdir(exist_ok=True)
         if os.name == "nt":
@@ -213,16 +212,16 @@ class Engine:
             env.update(MELEE_LAB_EMBEDDED="1", MELEE_FLIGHT_RECORDER="0", MELEE_PREWARM="0")
             if sys.platform == "darwin":
                 env["SDL_MAC_BACKGROUND_APP"] = "1"
-                if not setup.get("poster_job") or setup.get("promotable"):
+                if not setup.get("poster_job"):
                     env["MELEE_LAB_SURFACE"] = str((folder / "game-surface.rgb").resolve())
         if setup.get("poster_job"):
             env["MELEE_LAB_POSTERS"] = "1"
-            if setup.get("scrub_worker") and not setup.get("preview"):
+            if setup.get("scrub_worker"):
                 env["MELEE_PIPELINE_SYNC"] = "1"
         if os.name == "nt":
             # Prevent a console from flashing during each new render process.
             flags = subprocess.CREATE_NO_WINDOW
-            if setup.get("audit") and not setup.get("preview"):
+            if setup.get("audit"):
                 flags |= subprocess.BELOW_NORMAL_PRIORITY_CLASS
                 if not setup.get("embedded"):
                     startup = subprocess.STARTUPINFO()
@@ -230,11 +229,7 @@ class Engine:
                     startup.wShowWindow = 4  # SW_SHOWNOACTIVATE
                     launch_options["startupinfo"] = startup
             launch_options["creationflags"] = flags
-        if setup.get("promotable"):
-            # Only the focused practice renderer may claim the raw USB handle.
-            # SDL's GameCube backend must also stay off for this process.
-            env.update(MELEE_GC_ADAPTER="0", SDL_JOYSTICK_HIDAPI_GAMECUBE="0")
-        elif setup.get("adapter"):
+        if setup.get("adapter"):
             env["MELEE_GC_ADAPTER"] = "1"
         elif setup.get("audit"):
             env.update(MELEE_GC_ADAPTER="0", SDL_JOYSTICK_HIDAPI_GAMECUBE="0")
@@ -336,21 +331,6 @@ class Engine:
                 os.replace(tmp, dest)
             else:
                 dest.unlink(missing_ok=True)
-
-    def promote(self, key, slot_dir, use_wii_u, commands=()):
-        """Acquire a foreground preview for practice at its next input boundary."""
-        state = self.poll()
-        if not self.running() or not state.get("promotable") or state.get("seeking"):
-            raise ValueError("The preview is still loading or cannot enter practice.")
-        self._install_slots(slot_dir)
-        batch = [("promote", int(use_wii_u)), ("reloadslots",), *commands]
-        state = self.wait_ack(self.command_batch(batch))
-        if state.get("promotion_frame") is None:
-            raise ValueError("The native preview did not confirm practice mode.")
-        self.slot_dir = slot_dir
-        self.key = key
-        self._read_only_slots = False
-        return state
 
     def rebind_slots(self, key, slot_dir):
         self.wait_ack(self.command("pause"))

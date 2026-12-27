@@ -33,7 +33,7 @@ class InputViewerTests(unittest.TestCase):
         layer.fighter_cards = [Mock(sample=None), Mock(sample=None)]
         for expected, mode, paused, frame_mode, seeking, transport, pid in (
             (None, "preview", True, True, False, False, 101),
-            ("paused", "practice", True, False, False, False, 101),
+            ("frozen", "practice", True, False, False, False, 101),
             ("frozen", "practice", True, True, False, False, 101),
             ("frozen", "practice", False, True, True, True, 101),
             (None, "practice", False, True, True, False, 101),
@@ -129,12 +129,12 @@ class FrameEditorTests(unittest.TestCase):
 
     def test_effective_report_sets_checkmarks_and_tracks_physical_changes(self):
         e = self.editor
-        self.assertTrue(e.button_states["L"].get())
-        self.assertFalse(e.button_states["B"].get())
+        self.assertEqual(e.button_widgets["L"].cget("background"), HELD)
+        self.assertNotEqual(e.button_widgets["B"].cget("background"), HELD)
         self.assertEqual(e.current(), self.pad)
         e.observe(self.key, "Marth", self.live, self.pad)
-        self.assertTrue(e.button_states["B"].get())
-        self.assertFalse(e.button_states["L"].get())
+        self.assertEqual(e.button_widgets["B"].cget("background"), HELD)
+        self.assertNotEqual(e.button_widgets["L"].cget("background"), HELD)
         self.assertEqual(e.diagram.pad, self.live)
         self.assertEqual([int(x.get()) for x in e.axes], list(self.live[1:]))
 

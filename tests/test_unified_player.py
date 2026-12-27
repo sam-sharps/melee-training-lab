@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock
 try:
-    from replay_preview import SituationPlayer
+    from situation_player import SituationPlayer
     from trainer_ui import PracticePane, TrainerApp
 except ImportError:
     SituationPlayer = PracticePane = None

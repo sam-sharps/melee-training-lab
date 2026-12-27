@@ -128,7 +128,7 @@ class NativeReactions(unittest.TestCase):
         self.lab.command("control", port=0)
         self.lab.command("settings", opponent_start="clip", opponent_mode="original",
                          opponent_tracks=[expected[1].identity])
-        self.lab.command("practice", target="game")
+        self.lab.command("retry")
         self.assertEqual(self.wait(5271)["first_edit"], 5227)
         self.lab.command("pause")
         self.wait(5271)

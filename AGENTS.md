@@ -2,6 +2,16 @@
 
 Keep the README short and written for players. Document controls in [the practice guide](PRACTICE.md). The desktop app and the adapted native game in `engine-src` are maintained together here.
 
+## Find your way around
+
+- `trainer_ui.py` is the app window. It owns the shared state, the menus and the event loop, and passes each snapshot to the parts below.
+- `match_header.py`, `practice_pane.py`, `library_panel.py`, `details_editor.py` and `practice_tools.py` are the parts of that window. `dialogs.py` and `recording_picker.py` cover the game area while open. Shared styling lives in `ui_theme.py`.
+- `practice_surface.py` hosts the running game. `pad_overlay.py` draws the controllers, frame badge and input editor.
+- `session_worker.py` runs `LabSession` (`session.py`) on its own thread. Each action the interface can send is a `do_<action>` method in `session_commands.py`.
+- `engine_session.py` starts the native game and exchanges commands and status with it. The game side is `engine-src/src/pc/training_lab.inc`. Rebuild the engine on both platforms after changing it.
+
+Tests that need a window use the real app from `tests/desk.py` with its session calls mocked.
+
 ## Build the Windows player
 
 Building and packaging the app requires no game disc. Playing a situation uses the player's unmodified US 1.02 disc.

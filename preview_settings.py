@@ -7,6 +7,7 @@ from pathlib import Path
 from engine_session import read_json, write_json
 
 
+FPS = 60
 DEFAULT_PREVIEW = {"lookback_seconds": 30.0, "cue_seconds": 6.0, "speed": 100}
 PREVIEW_SPEEDS = (50, 100, 200, 400)
 
@@ -21,6 +22,34 @@ def input_window(settings, cue, end):
     if unlock is not None and force is not None:
         force = max(unlock, force)
     return unlock, force
+
+
+def clip_bounds(item, settings):
+    """First and last source frames, the mark, and the clip start, takeover and end frames."""
+    marker = int(item.get("marker", item.get("frame", 0)))
+    first = int(item.get("first_frame", min(0, marker - 600)))
+    last = max(first, int(item.get("last_frame", marker + 600)))
+
+    def limit(offset):
+        return max(first, min(last, marker + round(float(offset) * FPS)))
+
+    return (first, last, marker, limit(-settings.get("lead_seconds", 6)),
+            limit(settings.get("takeover_offset", -3)), limit(settings.get("end_offset", 3)))
+
+
+def offset_time(frames):
+    """Seconds from the mark, with the same minus sign as the timeline."""
+    seconds = frames / FPS
+    if abs(seconds) < 0.0001:
+        return "0 s"
+    return f"{seconds:+.2f}".rstrip("0").rstrip(".").replace("-", "−") + " s"
+
+
+def frame_clock(item, frame):
+    """Where a frame falls: match time in a full replay, otherwise seconds from the mark."""
+    if item.get("kind") == "replay":
+        return elapsed_time(frame - item["first_frame"], precise=True)
+    return offset_time(frame - item.get("marker", 0))
 
 
 def elapsed_time(frames, *, precise=False):

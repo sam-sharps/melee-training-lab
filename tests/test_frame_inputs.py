@@ -6,7 +6,7 @@ import threading
 import unittest
 from unittest.mock import Mock
 
-from frame_inputs import FUTURE_HEAD, FUTURE_PAD, PAD, PACKET_HEAD, PadTelemetry, validated_pad
+from frame_inputs import FUTURE_HEAD, FUTURE_PAD, PAD, PAD_BUTTONS, PACKET_HEAD, PadTelemetry, validated_pad
 from session import LabSession
 from situation_workspace import PAD_HEADER, STREAMS, SituationWorkspace
 
@@ -45,12 +45,12 @@ class FrameInputs(unittest.TestCase):
         for bad in (dict(owner="old"), dict(pid=701), dict(frame=-1), dict(port=0),
                     dict(pad=[0, 128, 0, 0, 0, 0, 0]), dict(pad=[0x80, 0, 0, 0, 0, 0, 0])):
             with self.assertRaises(ValueError):
-                lab.command("edit_inputs", **{**valid, **bad})
+                lab.command("patch_inputs", buttons=PAD_BUTTONS, axes=63, **{**valid, **bad})
         lab.engine.command_batch.assert_not_called()
         after = dict(lab.engine.poll.return_value, pads=[[0] * 7, valid["pad"], [0] * 7, [0] * 7])
         lab.engine.wait_ack.return_value = after
-        lab.command("edit_inputs", **valid)
-        lab.engine.command_batch.assert_called_once_with([("editinput", 0, 1, *valid["pad"])])
+        lab.command("patch_inputs", buttons=PAD_BUTTONS, axes=63, **valid)
+        lab.engine.command_batch.assert_called_once_with([("patchinput", 0, 1, PAD_BUTTONS, 0x100, 63, *valid["pad"][1:])])
         self.assertTrue(lab.branch_modified)
         self.assertEqual(validated_pad([0x1f7f, -128, 127, -128, 127, 255, 255])[0], 0x1f7f)
 

@@ -26,6 +26,7 @@ from frame_inputs import BUTTONS, PAD, PAD_BUTTONS, validated_pad
 from engine_session import Engine, native_display_supported, profile_directory, read_json, write_json
 from game_states import state_directory
 from fighter_recordings import RecordingTape, write_pair
+from session_commands import SessionCommands
 from situation_workspace import SituationWorkspace, source_version
 from preview_settings import (
     DEFAULT_PREVIEW,
@@ -151,13 +152,6 @@ def now():
 
 
 @dataclass(frozen=True)
-class PreviewHandoff:
-    engine: Engine
-    source: tuple
-    assist: bool
-
-
-@dataclass(frozen=True)
 class FighterPair:
     tracks: dict
     reference: RecordingTape
@@ -258,7 +252,7 @@ class FighterReference:
         return result
 
 
-class LabSession:
+class LabSession(SessionCommands):
     def __init__(self, data_dir=None, *, scan=True):
         self.data = Path(data_dir) if data_dir is not None else profile_directory()
         self.data.mkdir(parents=True, exist_ok=True)
@@ -512,21 +506,6 @@ class LabSession:
         if not any("lookback_seconds" in saved for saved in saved_settings):
             settings["lookback_seconds"] = max(settings["lookback_seconds"], settings["lead_seconds"])
         return settings
-
-    def remember_preview(self, identity, checkpoint):
-        row = self.all_rows().get(identity)
-        if not row or not checkpoint or not checkpoint.get("loaded"):
-            return
-        self.workspace.update(
-            row,
-            "preview",
-            dict(
-                frame=int(checkpoint["frame"]),
-                playing=bool(checkpoint.get("playing")),
-                loaded=True,
-                trimmed=bool(checkpoint.get("trimmed")),
-            ),
-        )
 
     def use_settings(self, row):
         self.settings = self.settings_for(row)
@@ -1044,7 +1023,7 @@ class LabSession:
         # Remove the durable scratch tape before a later reopen can select it
         # again. The SLP or named variation owns the actual retry inputs.
         if state.get("retry_from_draft"):
-            self.start_opponent_attempt(row, saved, state, retry=True)
+            self.start_opponent_attempt(row, saved, state)
             self.consumed_retry = key
             return self.engine.poll()
 
@@ -1377,7 +1356,6 @@ class LabSession:
                 selected_id=self.selected_id,
                 settings=dict(self.settings),
                 library_settings=self.settings_for(row),
-                resume=self.workspace.get(row, "preview"),
                 has_practice=bool(saved_practice),
                 has_practice_attempt=bool(
                     saved_practice.get("branch") or saved_practice.get("control") is not None
@@ -1794,31 +1772,14 @@ class LabSession:
             raise ValueError("Finish the slot recording first.")
         return row
 
-    def restart_practice(self, params):
-        """Start a fresh attempt from the clip with the requested input gate."""
-        row = self.practice_target(params)
-        port = params.get("port", self.settings["port"])
-        if type(port) is not int or port not in {p["port"] for p in self.active[4]["players"]}:
-            raise ValueError("Choose a fighter in this match.")
-        if port != self.settings["port"]:
-            self.store_settings(row, {"port": port, "opponent_tracks": []})
-        start, handoff, _ = self.playback_bounds(row)
-        # Include the player and gate in the arrival itself. A warm switch can
-        # finish synchronously, before the caller gets another chance to arm.
-        position = self.source_position(row, start, None, port)
-        position.update(paused=False, armed_from=self.input_limits(row)[0], handoff=handoff)
-        self.start_opponent_attempt(row, position, self.engine.poll())
-
-    def start_opponent_attempt(self, row, position, state, *, retry=False):
+    def start_opponent_attempt(self, row, position, state):
         if self.settings.get("opponent_tracks"):
             try:
                 self.pair_for_practice(row, position)
             except (OSError, ValueError) as exc:
-                # A D-pad retry is already waiting inside the native process.
+                # The retry is already waiting inside the native process.
                 # Fall back to its own inputs. Keep the user's choices in
                 # case the other recordings are only temporarily unavailable.
-                if not retry:
-                    raise
                 position["opponent_track_title"] = f"Using saved inputs ({exc})"
         live = dict(position, _replay_muted=state.get("replay_muted", 0))
         self.engine.persist_slots()
@@ -1904,7 +1865,7 @@ class LabSession:
                     commands.append(("responseslot", history["slot"]))
             self.active = (*self.active[:3], handoff, self.active[4])
         if saved.get("frame_mode") and not self.engine.poll().get("frame_mode"):
-            commands.append(("framemode",))
+            commands.append(("pause",))
         commands.extend(("replayinput", p, 0) for p in range(4)
                         if saved.get("_replay_muted", 0) & (1 << p))
         commands.append(("endwarm",))
@@ -2032,24 +1993,18 @@ class LabSession:
         if type(port) is not int or port not in {p["port"] for p in self.active[4]["players"]}:
             raise ValueError("Choose one of the fighters for the input edit.")
         before = tuple(state["pads"][port])
-        if action == "edit_inputs":
-            pad = validated_pad(params.get("pad"))
-            if before == pad:
-                return
-            command = ("editinput", frame, port, *pad)
+        if action == "release_input":
+            buttons = BUTTONS.get(params.get("button"))
+            if not buttons:
+                raise ValueError("Choose a GameCube button to release.")
+            pad, axes = (0, *before[1:]), 0
         else:
-            if action == "release_input":
-                buttons = BUTTONS.get(params.get("button"))
-                if not buttons:
-                    raise ValueError("Choose a GameCube button to release.")
-                pad, axes = (0, *before[1:]), 0
-            else:
-                buttons, axes = params.get("buttons"), params.get("axes")
-                if (type(buttons) is not int or buttons < 0 or buttons & ~PAD_BUTTONS
-                        or type(axes) is not int or not 0 <= axes <= 63 or not (buttons or axes)):
-                    raise ValueError("Choose a valid button, stick or trigger to edit.")
-                pad = validated_pad(params.get("pad"))
-            command = ("patchinput", frame, port, buttons, pad[0] & buttons, axes, *pad[1:])
+            buttons, axes = params.get("buttons"), params.get("axes")
+            if (type(buttons) is not int or buttons < 0 or buttons & ~PAD_BUTTONS
+                    or type(axes) is not int or not 0 <= axes <= 63 or not (buttons or axes)):
+                raise ValueError("Choose a valid button, stick or trigger to edit.")
+            pad = validated_pad(params.get("pad"))
+        command = ("patchinput", frame, port, buttons, pad[0] & buttons, axes, *pad[1:])
         self.play_on_show = False
         status = self.finish_frame_command([command], frame)
         if before != tuple(status["pads"][port]):
@@ -2269,59 +2224,7 @@ class LabSession:
             updated.update(armed_from=handoff, handoff=handoff)
         return updated
 
-    def adopt_preview(self, preview, row, frame, paused):
-        engine = preview.engine
-        if (engine.key != row["id"] or preview.assist != self.settings["resync"]
-                or not engine.running()):
-            return False
-        state = engine.poll()
-        if (not state.get("promotable") or not state.get("ready") or state.get("seeking")
-                or state.get("parked") or state.get("error") or state.get("frame") is None):
-            return False
-        directory, setup = preview.source
-        start, handoff, end = self.playback_bounds(row)
-        target = state["frame"] if frame is None else int(frame)
-        if not start <= target <= end:
-            target = start
-        # A playing preview owns its cursor until the native promotion boundary.
-        # A specific scrubbed frame, on the other hand, must land exactly.
-        seek = target != state["frame"] or (frame is not None and not state.get("paused"))
-        port = min(p["port"] for p in setup["players"])
-        adapter = self.settings["controller"] == "wii_u"
-        commands = [("human", port), *self.practice_commands(row, start, end, True), self.arm_player(row, port)]
-        commands.append(("pause",) if paused or seek else ("play",))
-        try:
-            promoted = engine.promote(row["id"], self.slots_dir(row), adapter, commands)
-        except (ValueError, OSError):
-            # Startup may still be in flight, or the selected process may have
-            # exited between the UI transfer and our command acknowledgement.
-            return False
-        self.settings["port"] = port
-        self.engine = engine
-        self.hosted = True
-        self.manual = True
-        self.arrival = self.restore_request = self.failed_restore = None
-        self.play_on_show = False
-        self.presentation_ack = promoted["ack"]
-        reference = self.init_run(row, directory, None, None)
-        # Leave the immediate presentation path clear. The next regular fidelity
-        # check still covers the complete captured prefix beginning at first_frame.
-        self.last_check = time.monotonic()
-        setup = dict(setup, adapter=adapter, embedded=True)
-        self.active = (row, directory, reference, handoff, setup)
-        if seek:
-            self.request_restore("inspectframe", target)
-            self.play_on_show = not paused
-        return True
-
-    def enter(self, identity, frame=None, paused=False, *, preview=None):
-        try:
-            self._enter(identity, frame, paused, preview)
-        finally:
-            if preview and self.engine is not preview.engine:
-                preview.engine.stop()
-
-    def _enter(self, identity, frame, paused, preview):
+    def enter(self, identity, frame=None, paused=False):
         row = self.all_rows().get(identity)
         if not row:
             raise ValueError("Choose a situation from the library.")
@@ -2331,26 +2234,14 @@ class LabSession:
             and self.active
             and self.active[0]["id"] == identity
             and frame is None
-            and preview is None
         ):
             return
-        if not preview and self.switch_running_tape(row, frame, paused):
+        if self.switch_running_tape(row, frame, paused):
             return
         self.park_current()
         self.selected_id = identity
         self.use_settings(row)
         self.save_prefs()
-        if preview and self.adopt_preview(preview, row, frame, paused):
-            warm = self.parked.pop(identity, None)
-            if warm:
-                warm["engine"].stop()
-            self.trim_parked()
-            return
-        if preview and frame is None and preview.engine.key == identity:
-            state = preview.engine.poll()
-            if state.get("ready") and not state.get("seeking") and "frame" in state:
-                start, _, end = self.playback_bounds(row)
-                frame = state["frame"] if start <= state["frame"] <= end else start
         warm = self.parked.pop(identity, None)
         # A fresh fork must be reopened on its exported inputs. An engine
         # already playing that exact private tape can resume at once.
@@ -3058,12 +2949,6 @@ class LabSession:
                     raise
                 time.sleep(0.05)
 
-    def rename_version(self, identity, title):
-        row = self.personal.get(identity)
-        if identity != self.selected_id or not row or row.get("kind") != "version":
-            raise ValueError("Select the saved variation you want to rename.")
-        self.rename_situation(identity, title)
-
     def rename_situation(self, identity, title):
         row = self.all_rows().get(identity)
         if not row:
@@ -3179,292 +3064,6 @@ class LabSession:
                 clean("recording files", self.remove_recording_directory, directory)
         return ", ".join(failures)
 
-    def command(self, action, **params):
-        with self.lock:
-            # A controller retry can arrive between UI polls. Resolve it
-            # before another action can capture or edit the outgoing attempt.
-            if (action in ("retry", "seek", "step", "backstep", "framemode", "pause", "resume")
-                    and self.hosted and self.arrival):
-                # A queued shortcut from the previous selection must not
-                # redirect an invisible startup seek or play past its cue.
-                return self.snapshot()
-            if (action in ("save_version", "save_changes", "save", "percent", "checkpoint", "control", "record",
-                           "practice", "reload_corrections")
-                    and self.hosted and self.active and self.engine.running()):
-                self.finish_recorded_retry(self.engine.poll())
-            target = None
-            if params.pop("target", None) == "game":
-                if not self.active or not self.engine.running():
-                    raise ValueError("The game has closed.")
-                target = self.active[0]
-            if action == "scan":
-                self.edit_replay_folders(params)
-                self.scan_async()
-            elif action == "export_situation":
-                count = situation_file.export_situation(self, params["id"], params["path"])
-                return dict(self.snapshot(), exported_count=count)
-            elif action == "open_replay":
-                return self.command("select", id=self.open_replay(params["path"]))
-            elif action == "mark_moment":
-                mark = self.mark_moment(params["id"], params["frame"])
-                return dict(self.snapshot(), marked_moment={"id": mark["id"], "title": mark["title"]})
-            elif action == "select":
-                target = self.all_rows().get(params["id"])
-                if not target:
-                    raise ValueError("This situation is no longer in the library.")
-                if self.selected_id != target["id"]:
-                    self.selected_id = target["id"]
-                    if not self.engine.running():
-                        self.use_settings(target)
-                    self.save_prefs()
-            elif action == "notes":
-                identity, text = params["id"], params["text"]
-                if identity not in self.all_rows() or not isinstance(text, str):
-                    raise ValueError("Choose a situation for this note.")
-                updated = {**self.notes, identity: text}
-                write_json(self.data / "notes.json", updated)
-                self.notes = updated
-            elif action == "rename_situation":
-                self.rename_situation(params["id"], params["title"])
-            elif action in ("create_folder", "rename_folder", "delete_folder"):
-                folder = self.change_folder(action, params)
-                if action == "create_folder":
-                    return dict(self.snapshot(), created_folder_id=folder)
-            elif action == "move_situation":
-                self.move_situation(params["id"], params["folder_id"])
-            elif action == "set_bookmark_hidden":
-                self.set_bookmark_hidden(params["id"], params["hidden"])
-            elif action == "clip_range":
-                row = self.all_rows().get(params.get("id", target["id"] if target else self.selected_id))
-                if target and (not row or target["id"] != row["id"]):
-                    raise ValueError("The active practice situation has changed.")
-                self.set_clip_range(row, params["start"], params["end"])
-            elif action == "new":
-                p = params
-                title = p["title"].strip()
-                if (
-                    not title
-                    or p["stage"] not in slp.STAGES.values()
-                    or any(
-                        p[key] not in slp.CHARACTERS for key in ("player", "opponent")
-                    )
-                ):
-                    raise ValueError("Choose a title, stage and two fighters.")
-                row = self.make_row(
-                    uuid.uuid4().hex,
-                    title,
-                    p["player"],
-                    p["opponent"],
-                    p["stage"],
-                    p.get("notes", ""),
-                )
-                self.personal[row["id"]] = row
-                self.store_rows()
-                self.command("select", id=row["id"])
-            elif action == "save":
-                title = params["title"].strip()
-                if not title:
-                    raise ValueError("Give this situation a name.")
-                self.keep(title, params.get("notes", ""), target)
-            elif action in ("recording_matrix", "opponent_matrix", "pair_recordings"):
-                if params.get("id") != self.selected_id:
-                    raise ValueError("The selected situation has changed.")
-                row = self.selection()
-                if action in ("recording_matrix", "opponent_matrix"):
-                    self.recording_matrix(row)
-                else:
-                    frame = params.get("frame")
-                    if frame is not None and type(frame) is not int:
-                        raise ValueError("Choose a valid playback frame.")
-                    identity = self.save_recording_pair(row, params.get("sources"), str(params.get("title") or ""))
-                    saved = dict(id=identity, title=self.personal[identity]["title"])
-                    # The catalog has committed. Retrying playback must only open this row.
-                    try:
-                        self.open_version(identity, True, frame)
-                    except (OSError, ValueError) as exc:
-                        saved["open_error"] = str(exc) or "The game could not open."
-                    self.recording_matrix(row)
-                    return dict(self.snapshot(), saved_pair=saved)
-            elif action == "save_changes":
-                row = self.personal.get(params.get("id"))
-                if (not row or row["kind"] != "version" or self.selected_id != row["id"]
-                        or not target or target["id"] != row["id"] or target.get("asset") != row.get("asset")
-                        or params.get("asset") != row.get("asset") or params.get("pid") != self.engine.proc.pid):
-                    raise ValueError("The active variation changed. Select the variation you want to save.")
-                self.save_version(row, row["title"], replace=True)
-            elif action == "save_version":
-                self.save_version(
-                    target or self.selection(),
-                    str(params.get("title", "")).strip(),
-                    params.get("frame"),
-                )
-            elif action == "version":
-                self.open_version(
-                    params["id"],
-                    params.get("practice", self.hosted),
-                    params.get("frame"),
-                )
-            elif action == "rename_version":
-                self.rename_version(params["id"], params["title"])
-            elif action == "delete":
-                incomplete = self.remove_saved(params["id"], expected_kind=params.get("expected_kind"))
-                state = self.snapshot()
-                if incomplete:
-                    state["delete_warning"] = f"Recording deleted. Cleanup is incomplete for {incomplete}."
-                return state
-            elif action == "settings":
-                self.edit_settings(params)
-            elif action == "input_window":
-                self.change_input_window(params)
-            elif action in ("enter", "switch"):
-                self.enter(
-                    params.get("id", self.selected_id),
-                    params.get("frame"),
-                    params.get("paused", False),
-                    preview=params.get("preview"),
-                )
-            elif action == "presented":
-                if (
-                    self.hosted
-                    and self.play_on_show
-                    and self.engine.running()
-                    and self.engine.proc.pid == params["pid"]
-                    and self.active and self.active[0]["id"] == params.get("situation_id")
-                    and self.presentation_ack == params.get("presentation_ack")
-                ):
-                    self.play_on_show = False
-                    self.engine.command("play")
-            elif action == "leave":
-                self.park_current()
-                self.trim_parked()
-                self.hosted = self.play_on_show = False
-                self.presentation_ack = 0
-            elif action == "reload_corrections":
-                self.reload_corrections(params)
-            elif action == "practice" and self.hosted:
-                self.restart_practice(params)
-            elif action in ("practice", "watch"):
-                if self.hosted and self.active:
-                    row = target or self.selection()
-                    self.engine.stop()
-                    self.active = None
-                    self.open(False, row, hosted=True)
-                else:
-                    self.open(action == "practice", target)
-            elif action == "stop":
-                self.engine.stop()
-                self.active = None
-                if self.selected_id in self.all_rows():
-                    self.use_settings(self.selection())
-            elif action == "control":
-                self.control(params["port"])
-            elif action == "replay_input":
-                self.set_replay_input(params)
-            elif action == "record":
-                if not self.engine.running():
-                    self.open(False)
-                    self.engine.wait_ack(self.engine.seq, 30)
-                if self.engine.poll().get("seeking"):
-                    raise ValueError(
-                        "Wait for the game to reach the selected frame before recording."
-                    )
-                port = int(params.get("port", self.settings["port"]))
-                self.engine.wait_ack(self.engine.command("recordport", port))
-                self.recording_port = port
-                self.branch_modified = True
-            elif action in ("finish_record", "cancel_record"):
-                self.engine.wait_ack(self.engine.command("stoprecord" if action == "finish_record" else "cancelrecord"))
-            elif action == "clear_slot":
-                self.practice_target(params)
-                slot = params["slot"]
-                if type(slot) is not int or slot not in range(1, 7):
-                    raise ValueError("Choose a loop from 1 to 6.")
-                before = self.engine.poll()
-                self.engine.wait_ack(self.engine.command("clearslot", slot))
-                self.engine.persist_slots()
-                mode = self.settings["opponent_mode"]
-                # A rewound attempt can still depend on its selected loop
-                # even though the response is not active at this cursor.
-                chosen = before.get("response_slot") or before.get("response_history", {}).get("slot")
-                if (mode == "recorded" and self.settings["slot"] == slot
-                        or mode == "random" and (chosen == slot or not self.slot_lengths(self.active[0]))):
-                    self.edit_settings({"opponent_mode": "original"})
-            elif action == "edit_port":
-                # Queued panel navigation can arrive after the previous native game closes.
-                if (self.active and self.engine.running() and self.active[0]["id"] == params.get("owner")
-                        and self.engine.proc.pid == params.get("pid")):
-                    port = params.get("port")
-                    occupied = {p["port"] for p in self.active[4]["players"]}
-                    if type(port) is not int or (port != -1 and port not in occupied):
-                        raise ValueError("Choose one of the fighters for the input editor.")
-                    self.engine.wait_ack(self.engine.command("editport", port))
-            elif action == "literal_pad":
-                self.paused_edit_target(params)
-                self.engine.wait_ack(self.engine.command("literalpad", int(bool(params["enabled"]))))
-            elif action in ("edit_inputs", "release_input", "patch_inputs"):
-                self.edit_frame_input(action, params)
-            elif action == "discard_inputs":
-                self.discard_inputs(params)
-            elif action == "checkpoint":
-                self.engine.wait_ack(self.engine.command("save"))
-            elif action == "restore_checkpoint":
-                self.request_restore("loadcheckpoint")
-            elif action == "takeover":
-                if not self.engine.running():
-                    self.open(True)
-                else:
-                    self.control(params.get("port", self.settings["port"]))
-            elif action == "seek":
-                frame = int(params["frame"])
-                if not self.engine.running():
-                    self.open(False)
-                self.request_restore("inspectframe" if self.hosted else "seek", frame)
-            elif action == "percent":
-                port, value = int(params["port"]), int(params["value"])
-                if port not in range(4) or value not in range(1000):
-                    raise ValueError(
-                        "Set damage from 0 to 999 for an occupied fighter."
-                    )
-                result = self.engine.wait_ack(
-                    self.engine.command("percent", port, value)
-                )
-                self.branch_modified = True
-                self.last_damage[port] = (result["frame"], value)
-            elif action == "weight":
-                slot, value = int(params["slot"]), int(params["value"])
-                if slot not in range(1, 7) or not 0 <= value <= 100:
-                    raise ValueError("Use a slot weight from 0 to 100.")
-                pref = self.prefs.setdefault("weights", {}).setdefault(
-                    self.active[0]["id"]
-                    if self.active and self.engine.running()
-                    else self.selection()["id"],
-                    {},
-                )
-                pref[str(slot)] = value
-                self.save_prefs()
-                if self.engine.running():
-                    self.engine.command("weight", slot, value)
-            elif action == "retry":
-                self.request_restore("retry")
-            elif action in ("pause", "resume", "step", "backstep", "framemode"):
-                self.play_on_show = False
-                sent = self.engine.command("play" if action == "resume" else action)
-                if self.hosted and action in ("pause", "resume") and self.restore_request:
-                    self.restore_request.update(resume=action == "resume", ack=sent)
-                    self.presentation_ack = sent
-            else:
-                raise ValueError(f"Unknown action: {action}")
-            if self.hosted and action in (
-                "watch",
-                "practice",
-                "reload_corrections",
-                "seek",
-                "retry",
-                "control",
-            ):
-                self.presentation_ack = self.engine.seq
-            return self.snapshot()
-
     def close(self):
         with self.lock:
             self.scan_request = None
@@ -3482,6 +3081,3 @@ class LabSession:
         scanner = self.scan_thread
         if scanner and scanner is not threading.current_thread():
             scanner.join()
-
-
-Session = LabSession

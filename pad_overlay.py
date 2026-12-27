@@ -11,9 +11,10 @@ from tkinter import font as tkfont
 
 from embedded_game import game_view_size
 from engine_session import read_json, write_json
-from fighter_states import TECH_NAMES, paused_fighters
+from fighter_states import TECH_NAMES, fighter_label, paused_fighters
 from frame_inputs import BUTTONS, PAD_BUTTONS, patch_pad
 from replay_store import PAD
+from ui_theme import FlatButton
 
 NEUTRAL = (0, 0, 0, 0, 0, 0, 0)
 DARK = "#11232f"
@@ -21,6 +22,7 @@ EDGE = "#6d8290"
 TEXT = "#eef5f7"
 PRESSED = "#ffffff"
 HELD = "#ffd14d"
+RELEASED = "#eaf0f3"
 NEW_PRESS = "#60ffca"
 ANALOG = "#a5d3e1"
 PORT_COLORS = ("#ff8075", "#74adff", "#ffc94c", "#74dd9c")
@@ -132,7 +134,7 @@ class NativeCards:
 
 
 class FreezeBadge(tk.Canvas):
-    """Pause status in the space above the match clock, between the two pads."""
+    """Shown while the game is frozen, in the space above the match clock between the two pads."""
 
     def __init__(self, surface):
         super().__init__(surface, bg=DARK, bd=0, highlightthickness=0, takefocus=False)
@@ -157,15 +159,14 @@ class FreezeBadge(tk.Canvas):
         size = min(13, max(8, bar_h - 6))
         self.heading.configure(size=-size)
         self.hint.configure(size=-max(8, size - 1))
-        title = "Frame frozen" if mode == "frozen" else "Paused"
-        hint = "← → step · Start resumes" if mode == "frozen" else "Start resumes"
+        title, hint = "Frame frozen", "← → step · Start resumes"
         if mode == "literal":
-            title, hint = "Editing shortcuts", "Hold ↓ to finish"
+            title, hint = "D-pad and Start edit inputs", "Hold ↓ to finish"
         pad = max(3, bar_h // 4)
         icon = max(6, bar_h // 3)
         fixed = pad * 3 + icon
-        if fixed + self.heading.measure(title) > available and mode == "frozen":
-            title = "Frozen"
+        if fixed + self.heading.measure(title) > available:
+            title = "Editing inputs" if mode == "literal" else "Frozen"
         base = fixed + self.heading.measure(title)
         if base + pad * 2 + self.hint.measure(hint) > available:
             hint = "Start resumes" if mode != "literal" and base + pad * 2 + self.hint.measure("Start resumes") <= available else ""
@@ -676,15 +677,12 @@ class PadEditor(ttk.Frame):
         self.diagram.bind("<<PadDragFinished>>", lambda _: self.flush())
         grid = ttk.Frame(self, style="Card.TFrame")
         grid.grid(row=2, column=0, columnspan=2, sticky="ew")
-        self.button_widgets, self.button_states = {}, {}
+        self.button_widgets = {}
         for index, name in enumerate(("A", "B", "X", "Y", "L", "R", "Z", "Start", "Left", "Up", "Down", "Right")):
             grid.columnconfigure(index % 4, weight=1, uniform="buttons")
-            state = self.button_states[name] = tk.BooleanVar(self)
-            widget = self.button_widgets[name] = tk.Checkbutton(
-                grid, text=self.button_label(name, False), variable=state, indicatoron=False,
-                selectcolor=HELD, foreground=DARK, background="#eaf0f3", activebackground="#cfdee5",
-                relief="flat", overrelief="ridge", borderwidth=1, takefocus=True, padx=1, pady=3,
-                command=lambda n=name: self.toggle(n))
+            widget = self.button_widgets[name] = FlatButton(
+                grid, text=self.button_label(name, False), background=RELEASED, foreground=DARK,
+                disabledforeground="#93a5a7", padx=1, pady=4, command=lambda n=name: self.toggle(n))
             widget.grid(row=index // 4, column=index % 4, sticky="ew", padx=2, pady=2)
         options = ttk.Frame(self, style="Card.TFrame")
         options.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(7, 4))
@@ -710,12 +708,13 @@ class PadEditor(ttk.Frame):
                 self.axis_fields.append(field)
         actions = ttk.Frame(self, style="Card.TFrame")
         actions.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(3, 0))
-        self.clear_button = ttk.Button(actions, text="Clear frame", command=lambda: self.edit(NEUTRAL, PAD_BUTTONS, 63))
-        self.clear_button.pack(side="left")
         self.literal = tk.BooleanVar(self)
-        self.literal_button = ttk.Checkbutton(actions, text="Edit shortcuts", variable=self.literal,
-                                               command=self.toggle_literal)
-        self.literal_button.pack(side="left", padx=(8, 0))
+        self.literal_button = ttk.Checkbutton(actions, text="Controller D-pad and Start set inputs",
+                                               variable=self.literal, command=self.toggle_literal,
+                                               style="Card.TCheckbutton")
+        self.literal_button.pack(anchor="w", pady=(2, 6))
+        self.clear_button = ttk.Button(actions, text="Clear frame", command=lambda: self.edit(NEUTRAL, PAD_BUTTONS, 63))
+        self.clear_button.pack(anchor="w")
         self.help = tk.StringVar(self)
         hint = ttk.Label(self, textvariable=self.help, style="CardDim.TLabel", wraplength=230)
         hint.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(5, 0))
@@ -754,7 +753,7 @@ class PadEditor(ttk.Frame):
         self.editable = editable
         if self.literal.get() != literal:
             self.literal.set(literal)
-        self.title.set(f"P{key[3] + 1} {name}  ·  Frame {key[2]:,}")
+        self.title.set(f"{fighter_label(key[3], name)}  ·  Frame {key[2]:,}")
         self.refresh()
 
     def current(self):
@@ -777,8 +776,8 @@ class PadEditor(ttk.Frame):
                     if self.rendered_buttons is not None and not ((pad[0] ^ self.rendered_buttons) & mask):
                         continue
                     held = bool(pad[0] & mask)
-                    self.button_states[name].set(held)
-                    self.button_widgets[name].configure(text=self.button_label(name, held))
+                    self.button_widgets[name].configure(text=self.button_label(name, held),
+                                                        background=HELD if held else RELEASED)
                 self.rendered_buttons = pad[0]
         finally:
             self.filling = False
@@ -796,15 +795,15 @@ class PadEditor(ttk.Frame):
         elif not self.editable:
             msg = "Pause to edit this frame."
         elif self.literal.get():
-            msg = "Tap ←, →, ↓ or Start to set its input. Hold ↓ to restore shortcuts."
+            msg = "Tap ←, →, ↓ or Start on the controller to set that input. Hold ↓ to stop."
         else:
             msg = "Click a lit button to release it. Drag either stick or enter its values below the controller."
         self.help.set(msg)
 
     def toggle(self, name):
         mask = BUTTONS[name]
-        value = mask if self.button_states[name].get() else 0
-        self.edit((value, *self.current()[1:]), mask, 0)
+        pad = self.current()
+        self.edit((~pad[0] & mask, *pad[1:]), mask, 0)
 
     def release(self, name):
         mask = BUTTONS[name]
@@ -948,10 +947,8 @@ class InputOverlay:
                 and engine.get("ready") and (not engine.get("seeking") or engine.get("frame_transport"))):
             if engine.get("literal_pad"):
                 mode = "literal"
-            elif engine.get("frame_mode"):
-                mode = "frozen"
-            elif engine.get("paused") and not engine.get("play_on_show"):
-                mode = "paused"
+            elif engine.get("frame_mode") or (engine.get("paused") and not engine.get("play_on_show")):
+                mode = "frozen"  # A single step clears "paused" while its frame plays.
         badge = self.freeze_badge
         changed = mode != badge.mode
         width, height = surface.winfo_width(), surface.winfo_height()

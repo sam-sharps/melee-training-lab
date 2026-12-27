@@ -1,17 +1,10 @@
 """Library names and focus stay recognizable across filtering, notes, and variations."""
 
 import unittest
-from unittest.mock import Mock
 
-try:
-    from trainer_ui import TrainerApp, library_labels
-except ModuleNotFoundError as error:
-    if error.name not in {"tkinter", "_tkinter"}:
-        raise
-    TrainerApp = None
+from library_labels import library_labels
 
 
-@unittest.skipUnless(TrainerApp, "Tkinter unavailable")
 class LibraryRows(unittest.TestCase):
     def setUp(self):
         self.first = dict(id="a", kind="bookmark", player="Marth", opponent="Falco",
@@ -65,28 +58,3 @@ class LibraryRows(unittest.TestCase):
         self.assertTrue(labels["b"].startswith("P2 vs. えい\n"))
         self.first.update(opponent_name="Léon", connect_code="LEON#1", opponent_code="LEON#9")
         self.assertTrue(library_labels([self.first])["a"].startswith("LEON#1 vs. LEON#9\n"))
-
-    def test_filter_highlights_the_visible_variation_or_its_visible_parent(self):
-        view = Mock(items={row["id"]: row for row in (self.first, self.second, self.child)},
-                    state={"selected_id": "c"}, pending_selection=None, folder_id="")
-        view.library_anchor = lambda item: TrainerApp.library_anchor(view, item)
-        visible = set()
-        view.library.exists.side_effect = lambda key: key in visible
-        view.library.get_children.side_effect = lambda: tuple(visible)
-        view.library.delete.side_effect = lambda *keys: visible.difference_update(keys)
-        view.library.insert.side_effect = lambda *_, iid, values: visible.add(iid)
-        view.library.yview.return_value = (0., 1.)
-        view.filter.get.return_value = "All situations"
-        for search, expected in (("ledge jump", {"c"}), ("Yoshi Mark 1", {"a"}), ("no such note", set())):
-            view.search.get.return_value = search
-            TrainerApp.draw_library(view)
-            self.assertEqual(visible, expected)
-            if expected:
-                selected = next(iter(expected))
-                view.library.selection_set.assert_called_with(selected)
-                view.library.see.assert_called_with(selected)
-            else:
-                view.empty_search.grid.assert_called_once()
-        TrainerApp.clear_library_filters(view)
-        view.filter.set.assert_called_once_with("All situations")
-        view.search.set.assert_called_once_with("")

@@ -167,7 +167,7 @@ class HostTapeSwitch(unittest.TestCase):
         with self.assertRaises(ValueError):
             lab.change_input_window(dict(point="both", frame=900))
 
-    def test_restart_with_slot_arms_second_fighter_at_exact_frame_and_keeps_engine(self):
+    def test_retry_of_an_edited_attempt_arms_second_fighter_at_exact_frame_and_keeps_engine(self):
         lab = self.lab
         lab.manual = True
         lab.settings["port"] = 1
@@ -175,7 +175,8 @@ class HostTapeSwitch(unittest.TestCase):
         self.assertEqual(lab.settings["port"], 1)
         lab.snapshot = Mock()
         self.engine.switch_tape = Mock(return_value=dict(frame=240, ready=True, paused=True))
-        lab.command("practice", target="game")
+        lab.finish_recorded_retry(dict(retry_event=1, retry_from_draft=True, retry_resume=True, armed_port=1,
+                                       armed_from=571))
         self.engine.stop.assert_not_called()
         self.assertEqual(self.engine.switch_tape.call_args.args[4:6], (1, 240))
         commands = self.engine.command_batch.call_args.args[0]
@@ -186,13 +187,14 @@ class HostTapeSwitch(unittest.TestCase):
         self.assertTrue(lab.play_on_show)
         self.assertFalse(lab.workspace.get(self.parent, "practice").get("branch"))
 
-    def test_restart_rejects_invalid_player_stale_selection_and_active_capture(self):
-        for params in ({"id": "gone"}, {"port": 2}, {"port": True}):
-            with self.subTest(params=params), self.assertRaises(ValueError):
-                self.lab.command("practice", **params)
+    def test_a_late_click_cannot_change_another_game_or_an_active_recording(self):
+        self.engine.proc = Mock(pid=77)
+        for params in ({"id": "gone"}, {"pid": 78}):
+            with self.subTest(params=params), self.assertRaisesRegex(ValueError, "changed"):
+                self.lab.command("clear_slot", slot=2, **params)
         self.engine.poll.return_value.update(recording=True)
         with self.assertRaisesRegex(ValueError, "Finish"):
-            self.lab.command("practice")
+            self.lab.command("clear_slot", slot=2)
         self.engine.stop.assert_not_called()
         self.engine.command_batch.assert_not_called()
 

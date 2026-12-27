@@ -4,6 +4,9 @@ import sqlite3
 import tkinter as tk
 from tkinter import ttk
 
+from fighter_states import fighter_label
+from ui_theme import FlatButton, bind_panel_scrolling
+
 
 # Each fighter has an independent sequence. Original is always neutral grey.
 TRACK_COLORS = ("#e7ecef", "#cceae0", "#dedcf5", "#f7e3bd", "#d2e6f7", "#f6d8db", "#e4edca")
@@ -37,16 +40,16 @@ def track_name(number):
 
 
 class RecordingPicker(ttk.Frame):
-    def __init__(self, desk, bind_scrolling):
+    def __init__(self, desk):
         super().__init__(desk.workspace, style="Card.TFrame")
-        self.desk, self.bind_scrolling = desk, bind_scrolling
+        self.desk = desk
         self.identity = desk.selected["id"]
-        self.resume_pid = None
         self.matrix = None
         self.saving = False
         self.ports = []
         self.donors, self.buttons, self.open_buttons = {}, {}, {}
         desk.form = self
+        self.held = desk.hold_playback()
         desk.practice.screen.conceal()
         self.grid(row=0, column=0, rowspan=5, sticky="nsew")
         self.tkraise()
@@ -214,7 +217,7 @@ class RecordingPicker(ttk.Frame):
                 child.destroy()
             for i, weight in enumerate((4, 3, 3)):
                 container.columnconfigure(i, weight=weight, uniform="tracks")
-        for i, text in enumerate(["Open variation", *(f"P{p['port'] + 1} · {p['character']}" for p in matrix["ports"])]):
+        for i, text in enumerate(["Open variation", *(fighter_label(p["port"], p["character"]) for p in matrix["ports"])]):
             heading = ttk.Label(self.columns, text=text, style="Section.TLabel", anchor="w", justify="left")
             heading.grid(row=0, column=i, sticky="ew", padx=(2, 5), pady=(0, 6))
             heading.bind("<Configure>", lambda e: self.wrap_text(e.widget, e.widget.winfo_width() - 2))
@@ -235,10 +238,8 @@ class RecordingPicker(ttk.Frame):
             self.labels[ident] = label
             if ident == self.identity:
                 label += "  ·  Current"
-            button = self.open_buttons[ident] = tk.Button(
-                self.table, text=label, anchor="w", justify="left", bg="white", fg="#006f69", cursor="hand2",
-                relief="flat", overrelief="ridge", borderwidth=1, takefocus=True,
-                highlightthickness=1, highlightcolor="#006f69", highlightbackground="white",
+            button = self.open_buttons[ident] = FlatButton(
+                self.table, text=label, anchor="w", justify="left", bg="white", fg="#006f69", pady=4,
                 command=lambda key=ident: self.open_version(key))
             button.grid(row=row + 1, column=0, sticky="ew", padx=(0, 5), pady=3)
             button.bind("<Configure>", lambda e: self.wrap_text(e.widget, e.widget.winfo_width() - 14))
@@ -255,10 +256,8 @@ class RecordingPicker(ttk.Frame):
                 # when the palette repeats or when colors are hard to distinguish.
                 color_index = (n - 1 + 3 * (col - 1)) % (len(TRACK_COLORS) - 1)
                 color = TRACK_COLORS[1 + color_index] if n else TRACK_COLORS[0]
-                cell = self.buttons[ident][port] = tk.Button(
-                    self.table, bg=color, activebackground=color, fg="#16283b", activeforeground="#16283b",
-                    relief="flat", overrelief="ridge", borderwidth=1, takefocus=True, highlightthickness=1,
-                    highlightcolor="#006f69", highlightbackground="white", width=5, padx=1, pady=3,
+                cell = self.buttons[ident][port] = FlatButton(
+                    self.table, bg=color, fg="#16283b", width=5, padx=1, pady=4,
                     command=lambda key=ident, p=port: self.choose(key, p))
                 cell.grid(row=row + 1, column=col, sticky="ew", padx=(2, 5), pady=3)
                 cells.append(cell)
@@ -272,10 +271,9 @@ class RecordingPicker(ttk.Frame):
             for c, cell in enumerate(cells):
                 if cell is None:
                     continue
-                cell.bind("<Return>", self.activate_cell)
                 for keysym, dr, dc in (("Up", -1, 0), ("Down", 1, 0), ("Left", 0, -1), ("Right", 0, 1)):
                     cell.bind(f"<{keysym}>", lambda _, y=r, x=c, a=dr, b=dc: self.move_focus(focus, y, x, a, b))
-        self.bind_scrolling(self.table, self.canvas)
+        bind_panel_scrolling(self.table, self.canvas)
         self.message.set("")
         if len(self.ports) == 2 and len(self.donors) == 2:
             self.footer.grid()
@@ -285,11 +283,6 @@ class RecordingPicker(ttk.Frame):
         self.paint_choices()
         self._first_reveal = True
         self.schedule_layout()
-
-    @staticmethod
-    def activate_cell(event):
-        event.widget.invoke()
-        return "break"
 
     @staticmethod
     def move_focus(rows, r, c, dr, dc):
@@ -318,7 +311,7 @@ class RecordingPicker(ttk.Frame):
                 mark = "✓  " if donor else "=  " if chosen.get(p) == digest else ""
                 button.configure(text=mark + track_name(self.numbers[p, digest]),
                                  relief="solid" if donor else "flat")
-        names = [f"P{p['port'] + 1} {p['character']} from {self.labels[self.donors[p['port']]]}"
+        names = [f"{fighter_label(p['port'], p['character'])} from {self.labels[self.donors[p['port']]]}"
                  for p in self.matrix["ports"] if p["port"] in self.donors]
         self.summary.set("    +    ".join(names))
         self.update_save()
@@ -378,8 +371,6 @@ class RecordingPicker(ttk.Frame):
         if self.saving:
             return
         self.destroy()
-        engine = self.desk.state.get("engine", {})
-        if self.resume_pid and self.desk.selected.get("id") == self.identity and engine.get("pid") == self.resume_pid:
-            self.desk.send("resume")
-        target = self.desk.recordings_button if self.desk.recordings_button.winfo_ismapped() else self.desk.library
-        target.focus_set()
+        self.desk.release_playback(self.held)
+        button = self.desk.header.pair_button
+        (button if button.winfo_ismapped() else self.desk.library.rows).focus_set()
